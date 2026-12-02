@@ -678,12 +678,12 @@ public static class UserScriptRuntime
                     const scRx=(sc==='*'||sc.toLowerCase()==='http*')?'https?://':esc(sc)+'://';
                     const sl=rest.indexOf('/');
                     const hp=sl>=0?rest.slice(0,sl):rest,pp=sl>=0?rest.slice(sl):'';
-                    let hr=esc(hp).replace(/\\\*\\\./g,'(?:[^/]+\\.)?').replace(/\\\*/g,'[^/]*');
+                    let hr=esc(hp).replace(/\*\\\./g,'(?:[^/]+\\.)?').replace(/\*/g,'[^/]*');
                     if(hr.toLowerCase().endsWith('\\.tld'))hr=hr.slice(0,-5)+'\\.[a-z0-9.-]+';
-                    const pr=esc(pp).replace(/\\\*/g,'.*');
+                    const pr=esc(pp).replace(/\*/g,'.*');
                     try{return new RegExp('^'+scRx+hr+pr+'$','i').test(u)}catch{return false}
                   }
-                  try{return new RegExp('^'+esc(p).replace(/\\\*/g,'.*')+'$','i').test(u)}catch{return false}
+                  try{return new RegExp('^'+esc(p).replace(/\*/g,'.*')+'$','i').test(u)}catch{return false}
                 };
                 """)
             .Append("const __inc=").Append(includeJson).Append(",__exc=").Append(excludeJson).Append(";if(!__inc.some(p=>__glob(p,location.href))||__exc.some(p=>__glob(p,location.href))||(")

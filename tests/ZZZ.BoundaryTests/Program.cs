@@ -269,6 +269,10 @@ Check(compatBootstrap.Contains("GM_registerMenuCommand") && compatBootstrap.Cont
       compatBootstrap.Contains("GM_getResourceText") && compatBootstrap.Contains("zzz-userscript-menu-invoke") &&
       compatBootstrap.Contains("const unsafeWindow=window"),
     "userscript runtime exposes Tampermonkey-compatible menu, DOM, listener, resource, and unsafeWindow APIs");
+Check(compatBootstrap.Contains(""".replace(/\*\\\./g,'(?:[^/]+\\.)?').replace(/\*/g,'[^/]*')""") &&
+      compatBootstrap.Contains(""".replace(/\*/g,'.*')""") &&
+      !compatBootstrap.Contains("""\\\*"""),
+    "userscript __glob regex replaces unescaped wildcards cleanly without double-escaping");
 
 var menuBridge = new UserScriptBridge(persistent: false);
 var menuBroker = new UserScriptNetworkBroker(null!, new SettingsService());
