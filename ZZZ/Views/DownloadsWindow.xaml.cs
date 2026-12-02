@@ -31,14 +31,16 @@ public partial class DownloadsWindow : Window
         try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
         catch
         {
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+            try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true }); }
+            catch { }
         }
     }
     private void OpenFolder_Click(object sender, RoutedEventArgs e)
     {
         var path = (Grid.SelectedItem as DownloadItem)?.ResultPath;
-        var folder = string.IsNullOrWhiteSpace(path) ? App.Services.Settings.Current.Downloads.Folder : Path.GetDirectoryName(path)!;
-        Directory.CreateDirectory(folder);
-        Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
+        var candidate = string.IsNullOrWhiteSpace(path) ? App.Services.Settings.Current.Downloads.Folder : Path.GetDirectoryName(path);
+        var folder = DownloadService.ResolveWritableFolder(candidate);
+        try { Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true }); }
+        catch { }
     }
 }

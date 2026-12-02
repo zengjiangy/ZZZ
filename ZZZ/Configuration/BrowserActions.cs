@@ -117,6 +117,9 @@ public static class BrowserActionCatalog
             .GroupBy(x => x.ActionId, StringComparer.OrdinalIgnoreCase)
             .Select(x => x.First())
             .ToList();
+        var existingMenu = new HashSet<string>(settings.Menu.Select(x => x.ActionId), StringComparer.OrdinalIgnoreCase);
+        foreach (var definition in Items.Where(x => x.ShowInMenu && !existingMenu.Contains(x.Id)))
+            settings.Menu.Add(new MenuActionSetting { ActionId = definition.Id, Visible = true });
         foreach (var item in settings.Menu)
             if (Find(item.ActionId)?.AlwaysVisible == true) item.Visible = true;
         settings.Shortcuts = settings.Shortcuts
@@ -124,5 +127,13 @@ public static class BrowserActionCatalog
             .GroupBy(x => x.ActionId, StringComparer.OrdinalIgnoreCase)
             .Select(x => x.First())
             .ToList();
+        var existingShortcuts = new HashSet<string>(settings.Shortcuts.Select(x => x.ActionId), StringComparer.OrdinalIgnoreCase);
+        foreach (var definition in Items.Where(x => x.DefaultGesture.Length > 0 && !existingShortcuts.Contains(x.Id)))
+        {
+            var candidate = new ShortcutSetting { ActionId = definition.Id, Gesture = definition.DefaultGesture };
+            if (ZZZ.Services.ShortcutRouter.FindDuplicateGesture(settings.Shortcuts.Append(candidate)) is not null)
+                candidate.Gesture = string.Empty;
+            settings.Shortcuts.Add(candidate);
+        }
     }
 }

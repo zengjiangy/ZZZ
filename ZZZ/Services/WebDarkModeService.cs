@@ -9,11 +9,27 @@ public static class WebDarkModeService
         (() => {
           const apply = () => {
             if (!document.documentElement) return;
+            document.documentElement.dataset.zzzSmartDark = '1';
             document.documentElement.style.setProperty('color-scheme', 'dark', 'important');
             document.documentElement.style.setProperty('background-color', '#111318', 'important');
           };
           apply();
           document.addEventListener('DOMContentLoaded', apply, { once: true });
+        })();
+        """;
+
+    public const string ResetScript = """
+        (() => {
+          try {
+            window.__zzzStrongDarkActive = false;
+            document.getElementById('zzz-strong-dark-style')?.remove();
+            const root = document.documentElement;
+            if (root && root.dataset.zzzSmartDark === '1') {
+              root.style.removeProperty('color-scheme');
+              root.style.removeProperty('background-color');
+              delete root.dataset.zzzSmartDark;
+            }
+          } catch {}
         })();
         """;
 
@@ -138,7 +154,7 @@ public static class WebDarkModeService
     public static async Task ApplyNativeModeAsync(CoreWebView2 core, WebContentDarkMode mode)
     {
         core.Profile.PreferredColorScheme = mode == WebContentDarkMode.Off
-            ? CoreWebView2PreferredColorScheme.Auto
+            ? CoreWebView2PreferredColorScheme.Light
             : CoreWebView2PreferredColorScheme.Dark;
         try
         {

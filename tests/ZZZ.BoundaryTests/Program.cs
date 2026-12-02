@@ -230,6 +230,90 @@ Check(readerScript.Contains("html.__zzzReaderActive>body{display:none!important}
 Check(readerScript.Contains("paragraphText+paragraphs*90") && readerScript.Contains("characters<200"),
     "reader extraction scores real paragraphs and retains shorter articles");
 
+// 2.3.2: right-click adblock picker does not occlude native or site menus.
+Check(!AdBlockElementPicker.ShouldShowContextMenu(false, true), "disabling adblock disables the adblock context menu");
+Check(!AdBlockElementPicker.ShouldShowContextMenu(true, false), "context menu toggle disables the adblock context menu");
+Check(AdBlockElementPicker.ShouldShowContextMenu(true, true), "enabled adblock with context menu toggle shows the entry");
+Check(pickerBootstrap.Contains("fallback:false") && pickerBootstrap.Contains("!event.defaultPrevented || !event.shiftKey"),
+    "element picker only triggers fallback context menu on explicit Shift+Right-Click when native menu is blocked");
+
+// 2.3.2: userscript matcher, runtime APIs, and menu command authorization.
+var compatSource = """
+// ==UserScript==
+// @name Compat Test
+// @match http*://*.bilibili.com/*
+// @match /^https?:\/\/(www\.)?example\.org\/app\//
+// @exclude-match https://live.bilibili.com/*
+// @grant GM_registerMenuCommand
+// @grant GM_unregisterMenuCommand
+// @grant GM_getValue
+// @grant GM_setValue
+// @grant GM_addElement
+// @run-at document-body
+// ==/UserScript==
+""";
+var compatScript = new UserScriptService().Parse(compatSource);
+Check(UserScriptMatcher.IsMatch(compatScript, "https://www.bilibili.com/video/BV1xx"), "http* and *. subdomain pattern matches HTTPS site");
+Check(UserScriptMatcher.IsMatch(compatScript, "http://bilibili.com/"), "http* and *. subdomain pattern matches HTTP apex domain");
+Check(!UserScriptMatcher.IsMatch(compatScript, "https://evil.example/?q=bilibili.com/"), "host subdomain wildcard cannot match query string");
+Check(!UserScriptMatcher.IsMatch(compatScript, "https://live.bilibili.com/123"), "@exclude-match excludes matching URLs");
+Check(UserScriptMatcher.IsMatch(compatScript, "https://www.example.org/app/home"), "regex literal @match pattern matches target URL");
+Check(UserScriptMatcher.MatchPattern("https://example.com/*.js", "https://example.com/a/b.js"), "path wildcard matches nested paths");
+Check(compatScript.MetaBlock.Contains("@name Compat Test"), "GM_info.scriptMetaStr preserves metadata header block");
+
+var compatAuth = new Dictionary<string, string> { [compatScript.Id] = "compat-auth-token" };
+var compatBootstrap = UserScriptRuntime.BuildBootstrap(new[] { compatScript }, "compat-bridge-token", compatAuth);
+Check(!compatBootstrap.StartsWith("(()=>{'use strict';", StringComparison.Ordinal), "userscript bootstrap does not force strict mode on legacy scripts");
+Check(compatBootstrap.Contains("GM_registerMenuCommand") && compatBootstrap.Contains("GM_unregisterMenuCommand") &&
+      compatBootstrap.Contains("GM_addElement") && compatBootstrap.Contains("GM_addValueChangeListener") &&
+      compatBootstrap.Contains("GM_getResourceText") && compatBootstrap.Contains("zzz-userscript-menu-invoke") &&
+      compatBootstrap.Contains("const unsafeWindow=window"),
+    "userscript runtime exposes Tampermonkey-compatible menu, DOM, listener, resource, and unsafeWindow APIs");
+
+var menuBridge = new UserScriptBridge(persistent: false);
+var menuBroker = new UserScriptNetworkBroker(null!, new SettingsService());
+menuBridge.AttachNetwork(menuBroker);
+var menuTokens = menuBroker.ConfigurePolicies(new[] { compatScript });
+var rejectedUnauthorizedCommand = false;
+try { menuBridge.RegisterMenuCommand("wrong-token", menuTokens[compatScript.Id], compatScript.Id, "cmd1", "Settings"); }
+catch (UnauthorizedAccessException) { rejectedUnauthorizedCommand = true; }
+Check(rejectedUnauthorizedCommand, "userscript menu registration rejects invalid bridge token");
+menuBridge.RegisterMenuCommand(menuBridge.SecretForBootstrap, menuTokens[compatScript.Id], compatScript.Id, "cmd1", "Open Settings");
+menuBridge.RegisterMenuCommand(menuBridge.SecretForBootstrap, menuTokens[compatScript.Id], compatScript.Id, "cmd1", "Updated Settings");
+Check(menuBridge.GetMenuCommands().Count == 1 && menuBridge.GetMenuCommands()[0].Caption == "Updated Settings",
+    "userscript menu registration upserts by command id");
+menuBridge.UnregisterMenuCommand(menuBridge.SecretForBootstrap, menuTokens[compatScript.Id], compatScript.Id, "cmd1");
+Check(menuBridge.GetMenuCommands().Count == 0, "userscript menu unregistration removes command");
+
+// 2.3.2: expanded Bilibili playback protection, dark mode reset, favicon resolution, and menu normalization.
+Check(MediaPlaybackPolicy.MustAllow(Microsoft.Web.WebView2.Core.CoreWebView2WebResourceContext.Fetch, "https://cn-test.bilivideo.cn/v1/resource/123.m4s", "https://www.bilibili.com/video/BV1test"),
+    "Bilibili bilivideo.cn resource playback bypasses adblock false positives");
+Check(MediaPlaybackPolicy.MustAllow(Microsoft.Web.WebView2.Core.CoreWebView2WebResourceContext.Fetch, "https://upos-sz.bilivideo.com/dspxcode/1/video.mp4", "https://www.bilibili.com/bangumi/play/ep1"),
+    "Bilibili mp4 bangumi playback bypasses adblock false positives");
+Check(!MediaPlaybackPolicy.MustAllow(Microsoft.Web.WebView2.Core.CoreWebView2WebResourceContext.Fetch, "https://cn-test.bilivideo.cn/ads/banner.js", "https://www.bilibili.com/video/BV1test"),
+    "Bilibili bilivideo.cn bypass stays scoped to media files");
+Check(WebDarkModeService.ResetScript.Contains("zzz-strong-dark-style") && WebDarkModeService.ResetScript.Contains("zzzSmartDark"),
+    "dark mode reset script clears injected dark overrides when switching back to light");
+
+var smallPngPixels = Enumerable.Repeat((byte)0x7F, 16 * 16 * 4).ToArray();
+var smallPngBitmap = System.Windows.Media.Imaging.BitmapSource.Create(16, 16, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, smallPngPixels, 16 * 4);
+var smallPngEncoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+smallPngEncoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(smallPngBitmap));
+using (var smallPngStream = new MemoryStream())
+{
+    smallPngEncoder.Save(smallPngStream);
+    smallPngStream.Position = 0;
+    var decodedSmall = await new FaviconCacheService().CaptureAsync("https://small-favicon.example/", smallPngStream, persist: false) as System.Windows.Media.Imaging.BitmapSource;
+    Check(decodedSmall?.PixelWidth == 16 && decodedSmall.PixelHeight == 16, "16px favicons retain native pixel dimensions instead of being upscaled");
+}
+
+var emptyMenuSettings = new AppSettings { Menu = new List<MenuActionSetting>() };
+BrowserActionCatalog.Normalize(emptyMenuSettings);
+Check(emptyMenuSettings.Menu.Any(x => x.ActionId == BrowserActionIds.Settings && x.Visible) &&
+      emptyMenuSettings.Menu.Any(x => x.ActionId == BrowserActionIds.RestoreInterface && x.Visible),
+    "menu normalization restores mandatory recovery entries even when missing from imported settings");
+Check(AppVersion.Current == "2.3.2", "product version is bumped to 2.3.2");
+
 // 2.2.2: closed public tabs can be reopened; private tabs and the built-in
 // start page must never enter the reopen list.
 try

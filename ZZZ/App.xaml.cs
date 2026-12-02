@@ -64,7 +64,7 @@ public partial class App : Application
         _ = Dispatcher.BeginInvoke(new Action(() => _ = Services.EnsureBackgroundInitializedAsync()), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         _singleInstance.StartListening(url => Dispatcher.BeginInvoke(new Action(() =>
         {
-            viewModel.CreateTab(url);
+            if (!string.IsNullOrWhiteSpace(url)) viewModel.CreateTab(url!);
             if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
             window.Activate();
         })));

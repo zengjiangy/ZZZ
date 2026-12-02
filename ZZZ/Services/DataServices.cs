@@ -842,6 +842,11 @@ public sealed class UserScriptService : IUserScriptService
         var end = source.IndexOf("==/UserScript==", StringComparison.OrdinalIgnoreCase);
         if (start < 0 || end <= start) return script;
 
+        var metaEnd = end + "==/UserScript==".Length;
+        var lineStart = source.LastIndexOf('\n', start);
+        var blockStart = lineStart >= 0 ? lineStart + 1 : 0;
+        script.MetaBlock = source.Substring(blockStart, metaEnd - blockStart).Trim();
+
         using var reader = new StringReader(source.Substring(start, end - start));
         string? line;
         while ((line = reader.ReadLine()) is not null)
@@ -858,7 +863,8 @@ public sealed class UserScriptService : IUserScriptService
                 case "description": script.Description = value; break;
                 case "match": if (value.Length > 0) script.Matches.Add(value); break;
                 case "include": if (value.Length > 0) script.Includes.Add(value); break;
-                case "exclude": if (value.Length > 0) script.Excludes.Add(value); break;
+                case "exclude":
+                case "exclude-match": if (value.Length > 0) script.Excludes.Add(value); break;
                 case "require": if (value.Length > 0) script.Requires.Add(value); break;
                 case "grant": if (value.Length > 0) script.Grants.Add(value); break;
                 case "connect": if (value.Length > 0) script.Connects.Add(value); break;
@@ -930,12 +936,54 @@ public static class UserScriptMatcher
 
     public static bool MatchPattern(string pattern, string url)
     {
-        if (string.IsNullOrWhiteSpace(pattern) || pattern == "*" || pattern.Equals("<all_urls>", StringComparison.OrdinalIgnoreCase)) return true;
-        var regex = "^" + Regex.Escape(pattern)
-            .Replace(@"\*://", @"https?://")
-            .Replace(@"\*\.", @"(?:[^/]+\.)?")
-            .Replace(@"\*", ".*") + "$";
-        try { return Regex.IsMatch(url, regex, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); }
+        if (string.IsNullOrWhiteSpace(pattern)) return false;
+        pattern = pattern.Trim();
+        if (pattern == "*" || pattern.Equals("<all_urls>", StringComparison.OrdinalIgnoreCase)) return true;
+
+        if (pattern.Length >= 2 && pattern[0] == '/')
+        {
+            var closingSlash = pattern.LastIndexOf('/');
+            if (closingSlash > 0)
+            {
+                var flags = pattern.Substring(closingSlash + 1);
+                if (flags.All(ch => ch is 'g' or 'i' or 'm' or 's' or 'u' or 'y'))
+                {
+                    var body = pattern.Substring(1, closingSlash - 1);
+                    var options = RegexOptions.CultureInvariant;
+                    if (flags.IndexOf('i') >= 0) options |= RegexOptions.IgnoreCase;
+                    if (flags.IndexOf('m') >= 0) options |= RegexOptions.Multiline;
+                    try { return Regex.IsMatch(url, body, options, TimeSpan.FromMilliseconds(100)); }
+                    catch { return false; }
+                }
+            }
+        }
+
+        string regex;
+        var schemeAt = pattern.IndexOf("://", StringComparison.Ordinal);
+        if (schemeAt >= 0)
+        {
+            var scheme = pattern.Substring(0, schemeAt);
+            var rest = pattern.Substring(schemeAt + 3);
+            var schemeRegex = scheme.Equals("*", StringComparison.Ordinal) || scheme.Equals("http*", StringComparison.OrdinalIgnoreCase)
+                ? @"https?://"
+                : Regex.Escape(scheme) + @"://";
+            var slashAt = rest.IndexOf('/');
+            var hostPart = slashAt >= 0 ? rest.Substring(0, slashAt) : rest;
+            var pathPart = slashAt >= 0 ? rest.Substring(slashAt) : string.Empty;
+            var hostRegex = Regex.Escape(hostPart)
+                .Replace(@"\*\.", @"(?:[^/]+\.)?")
+                .Replace(@"\*", @"[^/]*");
+            if (hostRegex.EndsWith(@"\.tld", StringComparison.OrdinalIgnoreCase))
+                hostRegex = hostRegex.Substring(0, hostRegex.Length - 5) + @"\.[a-z0-9.-]+";
+            var pathRegex = Regex.Escape(pathPart).Replace(@"\*", ".*");
+            regex = "^" + schemeRegex + hostRegex + pathRegex + "$";
+        }
+        else
+        {
+            regex = "^" + Regex.Escape(pattern).Replace(@"\*", ".*") + "$";
+        }
+
+        try { return Regex.IsMatch(url, regex, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)); }
         catch { return false; }
     }
 }

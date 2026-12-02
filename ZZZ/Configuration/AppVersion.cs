@@ -11,7 +11,7 @@ namespace ZZZ.Configuration;
 /// </summary>
 public static class AppVersion
 {
-    public const string Current = "2.3.1";
+    public const string Current = "2.3.2";
 
     /// <summary>Product token appended to outgoing user-agent strings, e.g. "ZZZ/2.3.1".</summary>
     public const string UserAgentProduct = "ZZZ/" + Current;

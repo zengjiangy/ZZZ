@@ -13,14 +13,18 @@ public static class AdBlockElementPicker
         CoreWebView2 core,
         string menuLabel,
         Func<AdBlockElementRule, Task> saveRuleAsync,
-        Func<string, string>? cosmeticCssProvider = null)
+        Func<string, string>? cosmeticCssProvider = null,
+        Func<bool>? isContextMenuEnabled = null)
     {
         if (core is null) throw new ArgumentNullException(nameof(core));
         if (saveRuleAsync is null) throw new ArgumentNullException(nameof(saveRuleAsync));
-        var session = new AdBlockElementPickerSession(core, string.IsNullOrWhiteSpace(menuLabel) ? "Block this element" : menuLabel, saveRuleAsync, cosmeticCssProvider);
+        var session = new AdBlockElementPickerSession(core, string.IsNullOrWhiteSpace(menuLabel) ? "Block this element" : menuLabel, saveRuleAsync, cosmeticCssProvider, isContextMenuEnabled);
         await session.AttachAsync().ConfigureAwait(true);
         return session;
     }
+
+    public static bool ShouldShowContextMenu(bool adBlockEnabled, bool showContextMenuSetting) =>
+        adBlockEnabled && showContextMenuSetting;
 
     public static string BuildApplyCssScript(string css)
     {
@@ -68,8 +72,16 @@ document.addEventListener('contextmenu', event => {
   target = event.target && event.target.nodeType === 1 ? event.target : null;
   const selector = selectorFor(target);
   if (!selector) return;
-  try { window.chrome.webview.postMessage({ kind:'zzz-adblock-picker', token:'__ZZZ_PICKER_TOKEN__', pageUrl:location.href, selector:selector }); } catch {}
+  try { window.chrome.webview.postMessage({ kind:'zzz-adblock-picker', token:'__ZZZ_PICKER_TOKEN__', pageUrl:location.href, selector:selector, fallback:false }); } catch {}
 }, true);
+document.addEventListener('contextmenu', event => {
+  if (!event.defaultPrevented || !event.shiftKey) return;
+  const active = event.target && event.target.nodeType === 1 ? event.target : target;
+  target = active;
+  const selector = selectorFor(active);
+  if (!selector) return;
+  try { window.chrome.webview.postMessage({ kind:'zzz-adblock-picker', token:'__ZZZ_PICKER_TOKEN__', pageUrl:location.href, selector:selector, fallback:true }); } catch {}
+}, false);
 const api = Object.freeze({
   capture: () => {
     const selector = selectorFor(target);
@@ -88,6 +100,7 @@ public sealed class AdBlockElementPickerSession : IDisposable
     private readonly CoreWebView2 _core;
     private readonly Func<AdBlockElementRule, Task> _saveRuleAsync;
     private readonly Func<string, string>? _cosmeticCssProvider;
+    private readonly Func<bool> _isContextMenuEnabled;
     private readonly CoreWebView2ContextMenuItem _menuItem;
     private readonly string _menuLabel;
     private readonly string _messageToken = Guid.NewGuid().ToString("N");
@@ -106,11 +119,12 @@ public sealed class AdBlockElementPickerSession : IDisposable
     private bool _attached;
     private bool _disposed;
 
-    internal AdBlockElementPickerSession(CoreWebView2 core, string menuLabel, Func<AdBlockElementRule, Task> saveRuleAsync, Func<string, string>? cosmeticCssProvider)
+    internal AdBlockElementPickerSession(CoreWebView2 core, string menuLabel, Func<AdBlockElementRule, Task> saveRuleAsync, Func<string, string>? cosmeticCssProvider, Func<bool>? isContextMenuEnabled = null)
     {
         _core = core;
         _saveRuleAsync = saveRuleAsync;
         _cosmeticCssProvider = cosmeticCssProvider;
+        _isContextMenuEnabled = isContextMenuEnabled ?? (() => true);
         _menuLabel = menuLabel;
         _bootstrap = AdBlockElementPicker.Bootstrap.Replace("__ZZZ_PICKER_TOKEN__", _messageToken);
         _menuItem = core.Environment.CreateContextMenuItem(menuLabel, null!, CoreWebView2ContextMenuItemKind.Command);
@@ -188,9 +202,14 @@ public sealed class AdBlockElementPickerSession : IDisposable
         _lastNativeMenuUtc = DateTime.UtcNow;
         _lastContextMenuUtc = _lastNativeMenuUtc;
         StopFallbackTimer();
+        if (_fallbackMenu is not null)
+        {
+            _fallbackMenu.IsOpen = false;
+            _fallbackMenu = null;
+        }
         _lastPageUrl = args.ContextMenuTarget.PageUri ?? string.Empty;
         _lastFrameUrl = args.ContextMenuTarget.FrameUri ?? string.Empty;
-        if (!IsHttpPage(_lastPageUrl)) return;
+        if (!_isContextMenuEnabled() || !IsHttpPage(_lastPageUrl)) return;
         args.MenuItems.Add(_menuItem);
     }
 
@@ -251,7 +270,8 @@ public sealed class AdBlockElementPickerSession : IDisposable
             _lastCaptureFrame = frame;
             _lastCaptureUtc = DateTime.UtcNow;
             _lastPageUrl = IsHttpPage(_core.Source) ? _core.Source : _lastPageUrl;
-            if (DateTime.UtcNow - _lastNativeMenuUtc > TimeSpan.FromMilliseconds(500)) StartFallbackTimer();
+            if (capture.Fallback && _isContextMenuEnabled() && DateTime.UtcNow - _lastNativeMenuUtc > TimeSpan.FromMilliseconds(500))
+                StartFallbackTimer();
         }
         catch { }
     }
@@ -267,7 +287,7 @@ public sealed class AdBlockElementPickerSession : IDisposable
     private void FallbackTimer_Tick(object? sender, EventArgs e)
     {
         StopFallbackTimer();
-        if (_disposed || _lastCapture is null || !IsHttpPage(_core.Source)) return;
+        if (_disposed || !_isContextMenuEnabled() || _lastCapture is null || !IsHttpPage(_core.Source) || _lastNativeMenuUtc >= _lastCaptureUtc) return;
         _lastPageUrl = _core.Source;
         _lastContextMenuUtc = _lastCaptureUtc;
         if (_fallbackMenu is not null) _fallbackMenu.IsOpen = false;
@@ -338,6 +358,7 @@ public sealed class AdBlockElementPickerSession : IDisposable
         public string Token { get; set; } = string.Empty;
         public string PageUrl { get; set; } = string.Empty;
         public string Selector { get; set; } = string.Empty;
+        public bool Fallback { get; set; }
     }
 
     private sealed class FrameRegistration(CoreWebView2Frame frame)

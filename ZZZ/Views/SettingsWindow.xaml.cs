@@ -82,11 +82,55 @@ public partial class SettingsWindow : Window
         catch (Exception ex) { MessageBox.Show(this, ex.Message, LocalizationService.Text("SettingsTitle"), MessageBoxButton.OK, MessageBoxImage.Warning); }
     }
     private void Cancel_Click(object sender, RoutedEventArgs e) => Close();
-    private async void ExportSettings_Click(object sender, RoutedEventArgs e) { var d = new SaveFileDialog { Filter = "JSON|*.json", FileName = "zzz-settings.json" }; if (d.ShowDialog() == true) await _main.Services.Settings.ExportAsync(d.FileName); }
-    private async void ImportSettings_Click(object sender, RoutedEventArgs e) { var d = new OpenFileDialog { Filter = "JSON|*.json" }; if (d.ShowDialog() == true && ConfirmSensitive("ImportSettings")) { await _main.Services.Settings.ImportAsync(d.FileName); _working = Clone(_main.Services.Settings.Current); DataContext = _working; SearchEngineBox.ItemsSource = _working.SearchEngines; LoadTranslationTarget(_working.Browser.TranslationTargetLanguage); LoadActionEditors(); } }
-    private async void ExportRules_Click(object sender, RoutedEventArgs e) { var d = new SaveFileDialog { Filter = "Text|*.txt", FileName = "zzz-blocking-rules.txt" }; if (d.ShowDialog() == true) { await _main.Services.EnsureBackgroundInitializedAsync(); await _main.Services.AdBlock.ExportAsync(d.FileName); } }
-    private async void ImportRules_Click(object sender, RoutedEventArgs e) { var d = new OpenFileDialog { Filter = "Text|*.txt|All files|*.*" }; if (d.ShowDialog() == true && ConfirmSensitive("ImportRules")) { await _main.Services.EnsureBackgroundInitializedAsync(); await _main.Services.AdBlock.ImportAsync(d.FileName); } }
-    private async void ManageAdBlock_Click(object sender, RoutedEventArgs e) { await _main.Services.EnsureBackgroundInitializedAsync(); new AdBlockSettingsWindow(_main) { Owner = this }.ShowDialog(); }
+    private async void ExportSettings_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var d = new SaveFileDialog { Filter = "JSON|*.json", FileName = "zzz-settings.json" };
+            if (d.ShowDialog() == true) await _main.Services.Settings.ExportAsync(d.FileName);
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, LocalizationService.Text("SettingsTitle"), MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
+    private async void ImportSettings_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var d = new OpenFileDialog { Filter = "JSON|*.json" };
+            if (d.ShowDialog() == true && ConfirmSensitive("ImportSettings"))
+            {
+                await _main.Services.Settings.ImportAsync(d.FileName);
+                _working = Clone(_main.Services.Settings.Current);
+                DataContext = _working;
+                SearchEngineBox.ItemsSource = _working.SearchEngines;
+                LoadTranslationTarget(_working.Browser.TranslationTargetLanguage);
+                LoadActionEditors();
+            }
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, LocalizationService.Text("SettingsTitle"), MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
+    private async void ExportRules_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var d = new SaveFileDialog { Filter = "Text|*.txt", FileName = "zzz-blocking-rules.txt" };
+            if (d.ShowDialog() == true) { await _main.Services.EnsureBackgroundInitializedAsync(); await _main.Services.AdBlock.ExportAsync(d.FileName); }
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, LocalizationService.Text("SettingsTitle"), MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
+    private async void ImportRules_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var d = new OpenFileDialog { Filter = "Text|*.txt|All files|*.*" };
+            if (d.ShowDialog() == true && ConfirmSensitive("ImportRules")) { await _main.Services.EnsureBackgroundInitializedAsync(); await _main.Services.AdBlock.ImportAsync(d.FileName); }
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, LocalizationService.Text("SettingsTitle"), MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
+    private async void ManageAdBlock_Click(object sender, RoutedEventArgs e)
+    {
+        try { await _main.Services.EnsureBackgroundInitializedAsync(); new AdBlockSettingsWindow(_main) { Owner = this }.ShowDialog(); }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, LocalizationService.Text("SettingsTitle"), MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
 
     private void LoadActionEditors()
     {

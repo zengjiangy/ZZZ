@@ -86,6 +86,63 @@ public sealed class FaviconCacheService
         catch { return null; }
     }
 
+    public async Task<ImageSource?> TryUpgradeAsync(string pageUrl, string? explicitFaviconUrl, int currentMaxDimension, bool persist = true, CancellationToken cancellationToken = default)
+    {
+        if (!Uri.TryCreate(pageUrl, UriKind.Absolute, out var page) || page.Scheme is not ("http" or "https") || string.IsNullOrWhiteSpace(page.IdnHost))
+            return null;
+
+        var candidates = new List<Uri>();
+        if (Uri.TryCreate(explicitFaviconUrl, UriKind.Absolute, out var explicitUri) &&
+            explicitUri.Scheme is "http" or "https")
+            candidates.Add(explicitUri);
+        var fallbackUri = new Uri(page.GetLeftPart(UriPartial.Authority).TrimEnd('/') + "/favicon.ico");
+        if (!candidates.Any(x => string.Equals(x.AbsoluteUri, fallbackUri.AbsoluteUri, StringComparison.OrdinalIgnoreCase)))
+            candidates.Add(fallbackUri);
+
+        foreach (var candidate in candidates)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(6));
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, candidate);
+                request.Headers.TryAddWithoutValidation("Accept", "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.9,*/*;q=0.1");
+                using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+                if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength is > 512 * 1024) continue;
+                using var stream = await response.Content.ReadAsStreamAsync();
+                var source = await ReadBoundedAsync(stream, 512 * 1024);
+                if (source.Length == 0) continue;
+                var normalized = NormalizePng(source);
+                Array.Clear(source, 0, source.Length);
+                if (normalized.Length == 0) continue;
+                var image = Decode(normalized);
+                if (image is not BitmapSource bitmap || Math.Max(bitmap.PixelWidth, bitmap.PixelHeight) <= currentMaxDimension)
+                {
+                    Array.Clear(normalized, 0, normalized.Length);
+                    continue;
+                }
+
+                if (persist && CacheKey(pageUrl) is { } key)
+                {
+                    lock (_gate) _memory[key] = image;
+                    byte[] protectedBytes;
+                    try { protectedBytes = ProtectedData.Protect(normalized, Entropy, DataProtectionScope.CurrentUser); }
+                    finally { Array.Clear(normalized, 0, normalized.Length); }
+                    try { await WriteAtomicAsync(Path.Combine(AppPaths.Favicons, key + ".dat"), protectedBytes); }
+                    finally { Array.Clear(protectedBytes, 0, protectedBytes.Length); }
+                }
+                else
+                {
+                    Array.Clear(normalized, 0, normalized.Length);
+                }
+                return image;
+            }
+            catch (OperationCanceledException) { return null; }
+            catch { }
+        }
+        return null;
+    }
+
     public static bool HasSameOrigin(string left, string right)
     {
         if (!Uri.TryCreate(left, UriKind.Absolute, out var a) || !Uri.TryCreate(right, UriKind.Absolute, out var b)) return false;
@@ -160,7 +217,6 @@ public sealed class FaviconCacheService
             var image = new BitmapImage();
             image.BeginInit();
             image.CacheOption = BitmapCacheOption.OnLoad;
-            image.DecodePixelWidth = 128;
             image.StreamSource = stream;
             image.EndInit();
             image.Freeze();

@@ -6,6 +6,7 @@ namespace ZZZ.Services;
 
 public sealed class SingleInstanceService : IDisposable
 {
+    public const string ActivateToken = "__ZZZ_ACTIVATE__";
     private const string MutexName = @"Local\ZZZ.Browser.SingleInstance";
     private const string PipeName = "ZZZ.Browser.CommandPipe";
     private readonly Mutex _mutex;
@@ -19,7 +20,7 @@ public sealed class SingleInstanceService : IDisposable
 
     public bool IsPrimary => _ownsMutex;
 
-    public void StartListening(Action<string> openUrl)
+    public void StartListening(Action<string?> openUrl)
     {
         if (!IsPrimary) return;
         _ = Task.Run(async () =>
@@ -33,7 +34,10 @@ public sealed class SingleInstanceService : IDisposable
                     using var reader = new StreamReader(server, Encoding.UTF8);
                     string? line;
                     while ((line = await reader.ReadLineAsync()) is not null)
-                        if (NormalizeTarget(line) is { } target) openUrl(target);
+                    {
+                        if (string.Equals(line, ActivateToken, StringComparison.Ordinal)) openUrl(null);
+                        else if (NormalizeTarget(line) is { } target) openUrl(target);
+                    }
                 }
                 catch (OperationCanceledException) { break; }
                 catch (IOException) { }
@@ -45,7 +49,7 @@ public sealed class SingleInstanceService : IDisposable
     public async Task ForwardAsync(IEnumerable<string> arguments)
     {
         var targets = arguments.Select(NormalizeTarget).Where(x => x is not null).Cast<string>().ToArray();
-        if (targets.Length == 0) return;
+        if (targets.Length == 0) targets = new[] { ActivateToken };
         for (var attempt = 0; attempt < 4; attempt++)
         {
             try

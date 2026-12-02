@@ -78,15 +78,13 @@ public sealed class AdBlockRuleEngine
     public bool ShouldBlock(AdBlockRequestContext request)
     {
         if (request is null || !IsHttpUrl(request.Url)) return false;
-        var exceptionMatches = _exceptions.Matching(request);
         var blockingMatches = _blocking.Matching(request);
+        if (blockingMatches.Count == 0) return false;
 
         // uBO/ABP important blocking rules bypass allow-list rules. The
         // modifier is not valid on exception rules, which the parser rejects.
-        var importantBlock = blockingMatches.Any(x => x.Important);
-        if (importantBlock) return true;
-        if (exceptionMatches.Count > 0) return false;
-        return blockingMatches.Count > 0;
+        if (blockingMatches.Any(x => x.Important)) return true;
+        return _exceptions.Matching(request).Count == 0;
     }
 
     public IReadOnlyList<string> GetCosmeticSelectors(string documentUrl)

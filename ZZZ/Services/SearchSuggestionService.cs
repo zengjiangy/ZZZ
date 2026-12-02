@@ -48,7 +48,7 @@ public static class SearchSuggestionService
     private static HttpClient CreateClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("ZZZ-Browser/1.5");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd(AppVersion.UserAgentProduct);
         return client;
     }
 }

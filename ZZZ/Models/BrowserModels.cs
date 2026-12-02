@@ -71,8 +71,17 @@ public sealed class UserScript
     public string RunAt { get; set; } = "document-idle";
     public bool NoFrames { get; set; }
     public string SourceUrl { get; set; } = string.Empty;
+    public string MetaBlock { get; set; } = string.Empty;
     public string RequiredCode { get; set; } = string.Empty;
     public string Code { get; set; } = string.Empty;
+}
+
+public sealed class UserScriptMenuCommand
+{
+    public string CommandId { get; set; } = string.Empty;
+    public string ScriptId { get; set; } = string.Empty;
+    public string ScriptName { get; set; } = string.Empty;
+    public string Caption { get; set; } = string.Empty;
 }
 
 public sealed class MediaResource

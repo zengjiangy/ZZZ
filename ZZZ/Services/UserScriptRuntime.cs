@@ -14,16 +14,149 @@ namespace ZZZ.Services;
 [ClassInterface(ClassInterfaceType.AutoDual)]
 public sealed class UserScriptBridge
 {
+    private const int MaxMenuCommands = 100;
+    private const int MaxResourceBytes = 4 * 1024 * 1024;
     private static readonly object FileGate = new();
+    private static readonly HttpClient ResourceClient = CreateResourceClient();
+    private static readonly ConcurrentDictionary<string, string> ResourceCache = new(StringComparer.Ordinal);
     private static Dictionary<string, Dictionary<string, string>>? SharedValues;
     private readonly bool _persistent;
     private readonly string _secret = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
     private readonly Dictionary<string, Dictionary<string, string>> _privateValues = [];
+    private readonly object _menuGate = new();
+    private readonly List<UserScriptMenuCommand> _menuCommands = [];
     private UserScriptNetworkBroker? _network;
 
     public UserScriptBridge(bool persistent) => _persistent = persistent;
+    public event EventHandler? MenuCommandsChanged;
     internal string SecretForBootstrap => _secret;
     internal void AttachNetwork(UserScriptNetworkBroker network) => _network = network;
+
+    public IReadOnlyList<UserScriptMenuCommand> GetMenuCommands()
+    {
+        lock (_menuGate)
+        {
+            return _menuCommands.Select(x => new UserScriptMenuCommand
+            {
+                CommandId = x.CommandId,
+                ScriptId = x.ScriptId,
+                ScriptName = x.ScriptName,
+                Caption = x.Caption
+            }).ToArray();
+        }
+    }
+
+    public void ClearMenuCommands()
+    {
+        bool changed;
+        lock (_menuGate)
+        {
+            changed = _menuCommands.Count > 0;
+            _menuCommands.Clear();
+        }
+        if (changed) MenuCommandsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void RegisterMenuCommand(string token, string authorization, string scriptId, string commandId, string caption)
+    {
+        Validate(token);
+        var script = AuthorizeGrant(authorization, scriptId, "GM_registerMenuCommand", "GM.registerMenuCommand");
+        if (string.IsNullOrWhiteSpace(commandId)) return;
+        var cleanCaption = (caption ?? string.Empty).Trim();
+        if (cleanCaption.Length == 0) cleanCaption = script.Name;
+        if (cleanCaption.Length > 200) cleanCaption = cleanCaption.Substring(0, 200);
+
+        lock (_menuGate)
+        {
+            var existing = _menuCommands.FirstOrDefault(x => string.Equals(x.CommandId, commandId, StringComparison.Ordinal));
+            if (existing is not null)
+            {
+                existing.Caption = cleanCaption;
+                existing.ScriptName = script.Name;
+            }
+            else if (_menuCommands.Count < MaxMenuCommands)
+            {
+                _menuCommands.Add(new UserScriptMenuCommand
+                {
+                    CommandId = commandId,
+                    ScriptId = scriptId,
+                    ScriptName = script.Name,
+                    Caption = cleanCaption
+                });
+            }
+        }
+        MenuCommandsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void UnregisterMenuCommand(string token, string authorization, string scriptId, string commandId)
+    {
+        Validate(token);
+        AuthorizeScript(authorization, scriptId);
+        if (string.IsNullOrWhiteSpace(commandId)) return;
+        bool removed;
+        lock (_menuGate)
+        {
+            removed = _menuCommands.RemoveAll(x =>
+                string.Equals(x.ScriptId, scriptId, StringComparison.Ordinal) &&
+                string.Equals(x.CommandId, commandId, StringComparison.Ordinal)) > 0;
+        }
+        if (removed) MenuCommandsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public bool SetClipboard(string token, string authorization, string scriptId, string text)
+    {
+        Validate(token);
+        AuthorizeGrant(authorization, scriptId, "GM_setClipboard", "GM.setClipboard");
+        try
+        {
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher is null) return false;
+            if (dispatcher.CheckAccess()) System.Windows.Clipboard.SetText(text ?? string.Empty);
+            else dispatcher.Invoke(() => System.Windows.Clipboard.SetText(text ?? string.Empty));
+            return true;
+        }
+        catch { return false; }
+    }
+
+    public string GetResourceText(string token, string authorization, string scriptId, string resourceName)
+    {
+        Validate(token);
+        var script = AuthorizeGrant(authorization, scriptId, "GM_getResourceText", "GM.getResourceText");
+        if (string.IsNullOrWhiteSpace(resourceName) || !script.Resources.TryGetValue(resourceName, out var url)) return string.Empty;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)) return string.Empty;
+        if (ResourceCache.TryGetValue(uri.AbsoluteUri, out var cached)) return cached;
+        try
+        {
+            var text = Task.Run(async () =>
+            {
+                using var response = await ResourceClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode) return string.Empty;
+                if (response.Content.Headers.ContentLength is > MaxResourceBytes) return string.Empty;
+                var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                if (bytes.Length > MaxResourceBytes) return string.Empty;
+                return Encoding.UTF8.GetString(bytes);
+            }).GetAwaiter().GetResult();
+            if (text.Length > 0 && ResourceCache.Count < 128) ResourceCache[uri.AbsoluteUri] = text;
+            return text;
+        }
+        catch { return string.Empty; }
+    }
+
+    private UserScript AuthorizeGrant(string authorization, string scriptId, params string[] names)
+    {
+        if (_network is null || !_network.TryGetAuthorizedScript(authorization, scriptId, out var script))
+            throw new UnauthorizedAccessException("Userscript authorization was rejected.");
+        if (!UserScriptPermissionPolicy.HasGrant(script, names))
+            throw new UnauthorizedAccessException("Userscript grant was rejected.");
+        return script;
+    }
+
+    private static HttpClient CreateResourceClient()
+    {
+        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36 {AppVersion.UserAgentProduct}");
+        return client;
+    }
 
     public void NetworkMessage(string token, string messageJson)
     {
@@ -162,6 +295,17 @@ public sealed class UserScriptNetworkBroker : IDisposable
 
     public bool IsAuthorized(string authorization, string scriptId) =>
         _policies.TryGetValue(authorization, out var script) && script.Id.Equals(scriptId, StringComparison.Ordinal);
+
+    public bool TryGetAuthorizedScript(string authorization, string scriptId, out UserScript script)
+    {
+        if (_policies.TryGetValue(authorization, out var found) && found.Id.Equals(scriptId, StringComparison.Ordinal))
+        {
+            script = found;
+            return true;
+        }
+        script = null!;
+        return false;
+    }
 
     public void HandleHostMessage(string messageJson)
     {
@@ -305,11 +449,11 @@ public sealed class UserScriptNetworkBroker : IDisposable
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, state.Cancellation.Token).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             var finalUrl = response.RequestMessage?.RequestUri?.AbsoluteUri ?? GetString(options, "url");
-            Directory.CreateDirectory(_settings.Current.Downloads.Folder);
+            var folder = DownloadService.ResolveWritableFolder(_settings.Current.Downloads.Folder);
             var name = SafeFileName(GetString(options, "name"));
             if (name.Length == 0) name = SafeFileName(Path.GetFileName(new Uri(finalUrl).LocalPath));
             if (name.Length == 0) name = "download";
-            var destination = UniquePath(Path.Combine(_settings.Current.Downloads.Folder, name));
+            var destination = UniquePath(Path.Combine(folder, name));
             temporaryPath = destination + "." + Guid.NewGuid().ToString("N") + ".zzzpart";
             var total = response.Content.Headers.ContentLength ?? -1;
             long loaded = 0;
@@ -471,8 +615,22 @@ public static class UserScriptRuntime
 {
     public static string BuildBootstrap(IEnumerable<UserScript> scripts, string bridgeToken, IReadOnlyDictionary<string, string> authorizationTokens)
     {
-        var output = new StringBuilder("(()=>{'use strict';window.__zzzUserscripts=window.__zzzUserscripts||Object.create(null);\n");
+        var output = new StringBuilder("(()=>{window.__zzzUserscripts=window.__zzzUserscripts||Object.create(null);\n");
         output.Append("const __zzzBridgeToken=").Append(JsonSerializer.Serialize(bridgeToken)).AppendLine(";");
+        output.AppendLine("""
+            const __zzzCmdHandlers = new Map();
+            let __zzzCmdSeq = 0;
+            try {
+              if (window.chrome && chrome.webview && chrome.webview.addEventListener) {
+                chrome.webview.addEventListener('message', e => {
+                  const m = e && e.data;
+                  if (!m || m.kind !== 'zzz-userscript-menu-invoke' || m.token !== __zzzBridgeToken) return;
+                  const fn = __zzzCmdHandlers.get(m.commandId);
+                  if (typeof fn === 'function') { try { fn(); } catch (err) { console.error('[ZZZ userscript command]', err); } }
+                });
+              }
+            } catch {}
+            """);
         output.AppendLine(NetworkBootstrap);
         foreach (var script in scripts.Where(x => x.Enabled))
             if (authorizationTokens.TryGetValue(script.Id, out var authorization)) AppendScript(output, script, authorization);
@@ -488,9 +646,10 @@ public static class UserScriptRuntime
         var info = JsonSerializer.Serialize(new
         {
             script = new { name = script.Name, @namespace = script.Namespace, version = script.Version, description = script.Description, runAt = script.RunAt },
-            scriptMetaStr = string.Empty,
+            scriptMetaStr = script.MetaBlock ?? string.Empty,
             version = AppVersion.Current,
-            handler = "ZZZ Userscript"
+            handler = "ZZZ Userscript",
+            scriptHandler = "ZZZ Userscript"
         });
         var resources = JsonSerializer.Serialize(script.Resources);
         var grants = JsonSerializer.Serialize(script.Grants);
@@ -502,31 +661,59 @@ public static class UserScriptRuntime
         var runAt = script.RunAt?.ToLowerInvariant() switch
         {
             "document-start" => "start",
+            "document-body" => "body",
             "document-end" => "end",
             _ => "idle"
         };
 
         output.Append("(()=>{const __id=").Append(idJson).Append(",__authorization=").Append(authorizationJson).Append(";if(window.__zzzUserscripts[__id])return;")
-            .Append("const __glob=(p,u)=>{if(!p||p==='*'||p==='<all_urls>')return true;const e=p.replace(/[.+?^${}()|[\\]\\\\]/g,'\\\\$&').replace(/\\*:\\/\\//g,'https?:\\/\\/').replace(/\\*\\\\\\./g,'(?:[^/]+\\\\.)?').replace(/\\*/g,'.*');try{return new RegExp('^'+e+'$','i').test(u)}catch{return false}};")
+            .Append("""
+                const __glob=(p,u)=>{
+                  if(!p)return false;p=String(p).trim();if(p==='*'||p==='<all_urls>')return true;
+                  if(p.startsWith('/')){const c=p.lastIndexOf('/');if(c>0){const f=p.slice(c+1);if(/^[gimsuy]*$/.test(f)){try{return new RegExp(p.slice(1,c),f.replace(/g/g,'')).test(u)}catch{return false}}}}
+                  const esc=s=>s.replace(/[.+?^${}()|[\]\\]/g,'\\$&');
+                  const sa=p.indexOf('://');
+                  if(sa>=0){
+                    const sc=p.slice(0,sa),rest=p.slice(sa+3);
+                    const scRx=(sc==='*'||sc.toLowerCase()==='http*')?'https?://':esc(sc)+'://';
+                    const sl=rest.indexOf('/');
+                    const hp=sl>=0?rest.slice(0,sl):rest,pp=sl>=0?rest.slice(sl):'';
+                    let hr=esc(hp).replace(/\\\*\\\./g,'(?:[^/]+\\.)?').replace(/\\\*/g,'[^/]*');
+                    if(hr.toLowerCase().endsWith('\\.tld'))hr=hr.slice(0,-5)+'\\.[a-z0-9.-]+';
+                    const pr=esc(pp).replace(/\\\*/g,'.*');
+                    try{return new RegExp('^'+scRx+hr+pr+'$','i').test(u)}catch{return false}
+                  }
+                  try{return new RegExp('^'+esc(p).replace(/\\\*/g,'.*')+'$','i').test(u)}catch{return false}
+                };
+                """)
             .Append("const __inc=").Append(includeJson).Append(",__exc=").Append(excludeJson).Append(";if(!__inc.some(p=>__glob(p,location.href))||__exc.some(p=>__glob(p,location.href))||(")
             .Append(noFrames).Append("&&top!==self))return;window.__zzzUserscripts[__id]=true;const __grants=").Append(grants).Append(";const __has=(...n)=>!__grants.some(g=>String(g).toLowerCase()==='none')&&(__grants.includes('*')||n.some(x=>__grants.some(g=>String(g).toLowerCase()===String(x).toLowerCase())));")
             .Append("const __sync=()=>chrome.webview.hostObjects.sync.zzzUserscript;")
-            .Append("const GM_getValue=__has('GM_getValue','GM.getValue')?((k,d)=>{try{return JSON.parse(__sync().GetValue(__zzzBridgeToken,__authorization,__id,String(k),JSON.stringify(d)))}catch{return d}}):undefined;")
-            .Append("const GM_setValue=__has('GM_setValue','GM.setValue')?((k,v)=>{__sync().SetValue(__zzzBridgeToken,__authorization,__id,String(k),JSON.stringify(v));}):undefined;")
-            .Append("const GM_deleteValue=__has('GM_deleteValue','GM.deleteValue')?(k=>{__sync().DeleteValue(__zzzBridgeToken,__authorization,__id,String(k));}):undefined;")
+            .Append("const __vListeners=new Map();let __vListenerSeq=0;const __emitVal=(k,ov,nv)=>{__vListeners.forEach(entry=>{if(entry.key===k){try{entry.cb(k,ov,nv,false)}catch{}}})};")
+            .Append("const GM_getValue=__has('GM_getValue','GM.getValue')?((k,d)=>{try{const r=__sync().GetValue(__zzzBridgeToken,__authorization,__id,String(k),'__ZZZ_UNDEF__');return r==='__ZZZ_UNDEF__'?d:JSON.parse(r)}catch{return d}}):undefined;")
+            .Append("const GM_setValue=__has('GM_setValue','GM.setValue')?((k,v)=>{const key=String(k);let ov;if(__vListeners.size){try{const r=__sync().GetValue(__zzzBridgeToken,__authorization,__id,key,'__ZZZ_UNDEF__');ov=r==='__ZZZ_UNDEF__'?undefined:JSON.parse(r)}catch{}}if(v===undefined){__sync().DeleteValue(__zzzBridgeToken,__authorization,__id,key)}else{__sync().SetValue(__zzzBridgeToken,__authorization,__id,key,JSON.stringify(v))}if(__vListeners.size)__emitVal(key,ov,v);}):undefined;")
+            .Append("const GM_deleteValue=__has('GM_deleteValue','GM.deleteValue')?(k=>{const key=String(k);let ov;if(__vListeners.size){try{const r=__sync().GetValue(__zzzBridgeToken,__authorization,__id,key,'__ZZZ_UNDEF__');ov=r==='__ZZZ_UNDEF__'?undefined:JSON.parse(r)}catch{}}__sync().DeleteValue(__zzzBridgeToken,__authorization,__id,key);if(__vListeners.size)__emitVal(key,ov,undefined);}):undefined;")
             .Append("const GM_listValues=__has('GM_listValues','GM.listValues')?(()=>{try{return JSON.parse(__sync().ListValues(__zzzBridgeToken,__authorization,__id))}catch{return[]}}):undefined;")
+            .Append("const GM_getValues=__has('GM_getValues','GM.getValues','GM_getValue','GM.getValue')?(keysOrDefaults=>{const out={};const list=Array.isArray(keysOrDefaults)?keysOrDefaults:Object.keys(keysOrDefaults||{});for(const k of list){const fb=Array.isArray(keysOrDefaults)?undefined:keysOrDefaults[k];const r=__sync().GetValue(__zzzBridgeToken,__authorization,__id,String(k),'__ZZZ_UNDEF__');if(r!=='__ZZZ_UNDEF__'){try{out[k]=JSON.parse(r)}catch{out[k]=fb}}else if(fb!==undefined)out[k]=fb;}return out}):undefined;")
+            .Append("const GM_setValues=__has('GM_setValues','GM.setValues','GM_setValue','GM.setValue')?(obj=>{if(obj&&typeof obj==='object')for(const[k,v]of Object.entries(obj))GM_setValue?GM_setValue(k,v):__sync().SetValue(__zzzBridgeToken,__authorization,__id,String(k),JSON.stringify(v??null))}):undefined;")
+            .Append("const GM_deleteValues=__has('GM_deleteValues','GM.deleteValues','GM_deleteValue','GM.deleteValue')?(keys=>{if(Array.isArray(keys))for(const k of keys)GM_deleteValue?GM_deleteValue(k):__sync().DeleteValue(__zzzBridgeToken,__authorization,__id,String(k))}):undefined;")
+            .Append("const GM_addValueChangeListener=__has('GM_addValueChangeListener','GM.addValueChangeListener')?((name,cb)=>{const lid=++__vListenerSeq;__vListeners.set(lid,{key:String(name),cb});return lid}):undefined;")
+            .Append("const GM_removeValueChangeListener=__has('GM_removeValueChangeListener','GM.removeValueChangeListener')?(lid=>{__vListeners.delete(lid)}):undefined;")
             .Append("const GM_addStyle=__has('GM_addStyle','GM.addStyle')?(css=>{const s=document.createElement('style');s.textContent=css;(document.head||document.documentElement).appendChild(s);return s}):undefined;")
+            .Append("const GM_addElement=__has('GM_addElement','GM.addElement')?((a,b,c)=>{let p,tag,attrs;if(typeof a==='string'){p=document.head||document.documentElement;tag=a;attrs=b||{}}else{p=a||document.head||document.documentElement;tag=b;attrs=c||{}}const el=document.createElement(tag);for(const[k,v]of Object.entries(attrs)){if(k==='textContent')el.textContent=v;else el.setAttribute(k,String(v))}p.appendChild(el);return el}):undefined;")
             .Append("const GM_openInTab=__has('GM_openInTab','GM.openInTab')?((u,o)=>{const w=open(u,'_blank');return{close:()=>w&&w.close(),closed:!!(w&&w.closed)}}):undefined;")
-            .Append("const GM_setClipboard=__has('GM_setClipboard','GM.setClipboard')?(t=>navigator.clipboard?navigator.clipboard.writeText(String(t)):Promise.resolve()):undefined;")
+            .Append("const GM_setClipboard=__has('GM_setClipboard','GM.setClipboard')?(t=>{try{if(__sync().SetClipboard(__zzzBridgeToken,__authorization,__id,String(t??'')))return Promise.resolve()}catch{}return navigator.clipboard?navigator.clipboard.writeText(String(t??'')):Promise.resolve()}):undefined;")
             .Append("const GM_notification=__has('GM_notification','GM.notification')?((t,title)=>{const d=typeof t==='object'?t:{text:t,title:title};if(Notification.permission==='granted')new Notification(d.title||'ZZZ',{body:d.text||''});else Notification.requestPermission()}):undefined;")
             .Append("const GM_download=__has('GM_download','GM.download')?((d,n)=>__zzzNet.download(typeof d==='object'?d:{url:d,name:n},__authorization)):undefined;")
-            .Append("const GM_registerMenuCommand=__has('GM_registerMenuCommand','GM.registerMenuCommand')?((n,f)=>{(window.__zzzUserScriptCommands=window.__zzzUserScriptCommands||[]).push({name:n,run:f,script:__id});return n}):undefined;")
+            .Append("const GM_registerMenuCommand=__has('GM_registerMenuCommand','GM.registerMenuCommand')?((n,f,o)=>{const cid=(o&&typeof o==='object'&&o.id)?(__id+':'+String(o.id)):(__id+':'+(++__zzzCmdSeq));__zzzCmdHandlers.set(cid,f);try{__sync().RegisterMenuCommand(__zzzBridgeToken,__authorization,__id,cid,String(n||''))}catch{}return cid}):undefined;")
+            .Append("const GM_unregisterMenuCommand=__has('GM_unregisterMenuCommand','GM.unregisterMenuCommand')?(cid=>{__zzzCmdHandlers.delete(cid);try{__sync().UnregisterMenuCommand(__zzzBridgeToken,__authorization,__id,String(cid||''))}catch{}}):undefined;")
             .Append("const GM_xmlhttpRequest=__has('GM_xmlhttpRequest','GM.xmlHttpRequest')?(d=>__zzzNet.request(d,__authorization)):undefined;")
-            .Append("const __resources=").Append(resources).Append(";const GM_getResourceURL=__has('GM_getResourceURL','GM.getResourceUrl')?(n=>__resources[n]||null):undefined;const GM_getResourceText=__has('GM_getResourceText','GM.getResourceText')?(n=>fetch(__resources[n]).then(r=>r.text())):undefined;")
-            .Append("const GM_info=").Append(info).Append(";const unsafeWindow=__has('unsafeWindow')?window:undefined;")
-            .Append("const GM={info:GM_info};if(GM_getValue)GM.getValue=(k,d)=>Promise.resolve(GM_getValue(k,d));if(GM_setValue)GM.setValue=(k,v)=>Promise.resolve(GM_setValue(k,v));if(GM_deleteValue)GM.deleteValue=k=>Promise.resolve(GM_deleteValue(k));if(GM_listValues)GM.listValues=()=>Promise.resolve(GM_listValues());if(GM_addStyle)GM.addStyle=css=>Promise.resolve(GM_addStyle(css));if(GM_openInTab)GM.openInTab=GM_openInTab;if(GM_setClipboard)GM.setClipboard=GM_setClipboard;if(GM_notification)GM.notification=GM_notification;if(GM_download)GM.download=GM_download;if(GM_xmlhttpRequest)GM.xmlHttpRequest=GM_xmlhttpRequest;if(GM_getResourceURL)GM.getResourceUrl=n=>Promise.resolve(GM_getResourceURL(n));if(GM_getResourceText)GM.getResourceText=GM_getResourceText;if(GM_registerMenuCommand)GM.registerMenuCommand=GM_registerMenuCommand;")
+            .Append("const __resources=").Append(resources).Append(";const GM_getResourceURL=__has('GM_getResourceURL','GM.getResourceUrl')?(n=>__resources[n]||null):undefined;const GM_getResourceText=__has('GM_getResourceText','GM.getResourceText')?(n=>{try{return __sync().GetResourceText(__zzzBridgeToken,__authorization,__id,String(n))}catch{return ''}}):undefined;")
+            .Append("const GM_log=(...a)=>console.log('[ZZZ userscript]',...a);const GM_info=").Append(info).Append(";const unsafeWindow=window;")
+            .Append("const GM={info:GM_info,log:GM_log};if(GM_getValue)GM.getValue=(k,d)=>Promise.resolve(GM_getValue(k,d));if(GM_setValue)GM.setValue=(k,v)=>Promise.resolve(GM_setValue(k,v));if(GM_deleteValue)GM.deleteValue=k=>Promise.resolve(GM_deleteValue(k));if(GM_listValues)GM.listValues=()=>Promise.resolve(GM_listValues());if(GM_getValues)GM.getValues=k=>Promise.resolve(GM_getValues(k));if(GM_setValues)GM.setValues=o=>Promise.resolve(GM_setValues(o));if(GM_deleteValues)GM.deleteValues=k=>Promise.resolve(GM_deleteValues(k));if(GM_addValueChangeListener)GM.addValueChangeListener=GM_addValueChangeListener;if(GM_removeValueChangeListener)GM.removeValueChangeListener=GM_removeValueChangeListener;if(GM_addStyle)GM.addStyle=css=>Promise.resolve(GM_addStyle(css));if(GM_addElement)GM.addElement=(a,b,c)=>Promise.resolve(GM_addElement(a,b,c));if(GM_openInTab)GM.openInTab=GM_openInTab;if(GM_setClipboard)GM.setClipboard=t=>Promise.resolve(GM_setClipboard(t));if(GM_notification)GM.notification=GM_notification;if(GM_download)GM.download=GM_download;if(GM_xmlhttpRequest)GM.xmlHttpRequest=GM_xmlhttpRequest;if(GM_getResourceURL)GM.getResourceUrl=n=>Promise.resolve(GM_getResourceURL(n));if(GM_getResourceText)GM.getResourceText=n=>Promise.resolve(GM_getResourceText(n));if(GM_registerMenuCommand)GM.registerMenuCommand=(n,f,o)=>Promise.resolve(GM_registerMenuCommand(n,f,o));if(GM_unregisterMenuCommand)GM.unregisterMenuCommand=id=>Promise.resolve(GM_unregisterMenuCommand(id));")
             .Append("const __run=()=>{try{\n").Append(script.RequiredCode).AppendLine().Append(script.Code).Append("\n}catch(e){console.error('[ZZZ userscript] ',GM_info.script.name,e)}};");
         if (runAt == "start") output.Append("__run();");
+        else if (runAt == "body") output.Append("if(document.body)__run();else{let __done=false;const __go=()=>{if(__done)return;__done=true;__mo.disconnect();__run()};const __mo=new MutationObserver(()=>{if(document.body)__go()});__mo.observe(document.documentElement||document,{childList:true,subtree:true});addEventListener('DOMContentLoaded',__go,{once:true});}");
         else if (runAt == "end") output.Append("if(document.readyState==='loading')addEventListener('DOMContentLoaded',__run,{once:true});else __run();");
         else output.Append("if(document.readyState==='complete')setTimeout(__run,0);else addEventListener('load',()=>setTimeout(__run,0),{once:true});");
         output.Append("})();\n//# sourceURL=").Append(sourceName).AppendLine();
@@ -538,10 +725,10 @@ const __zzzNet=(()=>{
  const uid=()=>Date.now().toString(36)+'-'+(++sequence).toString(36)+'-'+Math.random().toString(36).slice(2);
  const toBase64=bytes=>{let s='';const a=new Uint8Array(bytes);for(let i=0;i<a.length;i+=0x8000)s+=String.fromCharCode.apply(null,a.subarray(i,i+0x8000));return btoa(s)};
  const payload=async data=>{if(data==null)return{body:'',bodyBase64:''};if(typeof data==='string')return{body:data,bodyBase64:''};if(data instanceof Blob)return{body:'',bodyBase64:toBase64(await data.arrayBuffer())};if(data instanceof ArrayBuffer)return{body:'',bodyBase64:toBase64(data)};if(ArrayBuffer.isView(data))return{body:'',bodyBase64:toBase64(data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength))};if(data instanceof URLSearchParams)return{body:data.toString(),bodyBase64:''};return{body:String(data),bodyBase64:''}};
- const handle=m=>{if(!m||m.kind!=='zzz-userscript-net-event')return;const s=requests.get(m.id);if(!s)return;const d=s.options,x=Object.assign({},m.details||{});if(x.responseBase64){const raw=atob(x.responseBase64),a=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)a[i]=raw.charCodeAt(i);x.response=x.responseType==='blob'?new Blob([a],{type:x.mime||''}):a.buffer}else if(x.responseType==='json'){try{x.response=JSON.parse(x.responseText)}catch{x.response=null}}else x.response=x.responseText;if(m.event==='readystatechange'||m.event==='progress'||m.event==='load')try{d.onreadystatechange&&d.onreadystatechange(x)}catch{}if(m.event==='progress'){try{if(x.phase==='upload'&&d.upload&&d.upload.onprogress)d.upload.onprogress(x);else d.onprogress&&d.onprogress(x)}catch{}return}if(!['load','error','abort','timeout'].includes(m.event))return;requests.delete(m.id);try{const cb=d['on'+m.event];cb&&cb(x)}catch{}try{d.onloadend&&d.onloadend(x)}catch{}if(m.event==='load')s.resolve(x);else s.reject(x)};
+ const handle=m=>{if(!m||m.kind!=='zzz-userscript-net-event')return;const s=requests.get(m.id);if(!s)return;const d=s.options,x=Object.assign({},m.details||{});if(x.responseBase64){const raw=atob(x.responseBase64),a=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)a[i]=raw.charCodeAt(i);x.response=x.responseType==='blob'?new Blob([a],{type:x.mime||''}):a.buffer}else if(x.responseType==='json'){try{x.response=JSON.parse(x.responseText)}catch{x.response=null}}else if(x.responseType==='document'){try{x.response=new DOMParser().parseFromString(x.responseText,(x.mime&&x.mime.includes('xml'))?'text/xml':'text/html')}catch{x.response=null}}else x.response=x.responseText;if(m.event==='readystatechange'||m.event==='progress'||m.event==='load')try{d.onreadystatechange&&d.onreadystatechange(x)}catch{}if(m.event==='progress'){try{if(x.phase==='upload'&&d.upload&&d.upload.onprogress)d.upload.onprogress(x);else d.onprogress&&d.onprogress(x)}catch{}return}if(!['load','error','abort','timeout'].includes(m.event))return;requests.delete(m.id);try{const cb=d['on'+m.event];cb&&cb(x)}catch{}try{d.onloadend&&d.onloadend(x)}catch{}if(m.event==='load')s.resolve(x);else s.reject(x)};
  const poll=(id,authorization)=>{if(!requests.has(id))return;try{JSON.parse(host().PollNetworkEvents(__zzzBridgeToken,id,authorization)).forEach(handle)}catch{}if(requests.has(id))schedule(()=>poll(id,authorization),35)};
  const send=message=>host().NetworkMessage(__zzzBridgeToken,JSON.stringify(message));
- const start=(kind,options,authorization)=>{const d=options||{},id=uid(),auth=String(authorization||'');let resolve,reject;const promise=new Promise((ok,no)=>{resolve=ok;reject=no});promise.catch(()=>{});requests.set(id,{options:d,resolve,reject});try{d.onreadystatechange&&d.onreadystatechange({readyState:1,status:0})}catch{};(async()=>{const p=await payload(d.data);const request={method:d.method||'GET',url:String(d.url||''),headers:d.headers||{},body:p.body,bodyBase64:p.bodyBase64,responseType:d.responseType||'',timeout:Number(d.timeout)||0,useCookies:d.anonymous!==true&&d.withCredentials!==false,name:d.name||'',authorization:auth,documentUrl:location.href};send({kind:kind==='download'?'zzz-userscript-net-download':'zzz-userscript-net-request',id,request});poll(id,auth)})().catch(error=>{const s=requests.get(id);if(!s)return;requests.delete(id);const x={status:0,readyState:4,error:'bridge: '+String(error)};try{d.onerror&&d.onerror(x);d.onloadend&&d.onloadend(x)}catch{}reject(x)});return{abort:()=>send({kind:'zzz-userscript-net-abort',id,authorization:auth}),then:promise.then.bind(promise),catch:promise.catch.bind(promise),finally:promise.finally?promise.finally.bind(promise):undefined}};
+ const start=(kind,options,authorization)=>{const d=options||{},id=uid(),auth=String(authorization||'');let resolve,reject;const promise=new Promise((ok,no)=>{resolve=ok;reject=no});promise.catch(()=>{});requests.set(id,{options:d,resolve,reject});try{d.onreadystatechange&&d.onreadystatechange({readyState:1,status:0})}catch{};(async()=>{const p=await payload(d.data);let resolvedUrl=String(d.url||'');try{resolvedUrl=new URL(resolvedUrl,location.href).href}catch{}const request={method:d.method||'GET',url:resolvedUrl,headers:d.headers||{},body:p.body,bodyBase64:p.bodyBase64,responseType:d.responseType||'',timeout:Number(d.timeout)||0,useCookies:d.anonymous!==true&&d.withCredentials!==false,name:d.name||'',authorization:auth,documentUrl:location.href};send({kind:kind==='download'?'zzz-userscript-net-download':'zzz-userscript-net-request',id,request});poll(id,auth)})().catch(error=>{const s=requests.get(id);if(!s)return;requests.delete(id);const x={status:0,readyState:4,error:'bridge: '+String(error)};try{d.onerror&&d.onerror(x);d.onloadend&&d.onloadend(x)}catch{}reject(x)});return{abort:()=>send({kind:'zzz-userscript-net-abort',id,authorization:auth}),then:promise.then.bind(promise),catch:promise.catch.bind(promise),finally:promise.finally?promise.finally.bind(promise):undefined}};
  return{request:(d,a)=>start('request',d,a),download:(d,a)=>start('download',d,a)};
 })();";
 }

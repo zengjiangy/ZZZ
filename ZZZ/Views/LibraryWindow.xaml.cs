@@ -14,7 +14,7 @@ public partial class LibraryWindow : Window
     private readonly MainViewModel _main;
     private readonly ObservableCollection<UserScript> _scripts;
     private readonly HashSet<string> _faviconLoads = new(StringComparer.OrdinalIgnoreCase);
-    public LibraryWindow(MainViewModel main)
+    public LibraryWindow(MainViewModel main, int initialTabIndex = 0)
     {
         InitializeComponent();
         _main = main;
@@ -24,29 +24,57 @@ public partial class LibraryWindow : Window
         _scripts = new ObservableCollection<UserScript>(main.Services.UserScripts.Items.Select(Clone));
         ScriptsGrid.ItemsSource = _scripts;
         if (_scripts.Count > 0) ScriptsGrid.SelectedIndex = 0;
+        if (initialTabIndex >= 0 && initialTabIndex < LibraryTabs.Items.Count) LibraryTabs.SelectedIndex = initialTabIndex;
     }
     private void OpenBookmark_Click(object sender, RoutedEventArgs e) { if (BookmarksGrid.SelectedItem is Bookmark b) { _main.CreateTab(b.Url); Close(); } }
     private void BookmarksGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e) => OpenBookmark_Click(sender, e);
-    private async void RemoveBookmark_Click(object sender, RoutedEventArgs e) { if (BookmarksGrid.SelectedItem is Bookmark b) { await _main.Services.Bookmarks.RemoveAsync(b); RefreshBookmarkGroups(); } }
+    private async void RemoveBookmark_Click(object sender, RoutedEventArgs e)
+    {
+        if (BookmarksGrid.SelectedItem is not Bookmark b) return;
+        try { await _main.Services.Bookmarks.RemoveAsync(b); RefreshBookmarkGroups(); }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, LocalizationService.Text("Bookmarks"), MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
     private async void SaveBookmarks_Click(object sender, RoutedEventArgs e)
     {
-        BookmarksGrid.CommitEdit(DataGridEditingUnit.Cell, true);
-        BookmarksGrid.CommitEdit(DataGridEditingUnit.Row, true);
-        foreach (var bookmark in _main.Services.Bookmarks.Items.Where(x => string.IsNullOrWhiteSpace(x.Title)))
-            bookmark.Title = Uri.TryCreate(bookmark.Url, UriKind.Absolute, out var uri) && !string.IsNullOrWhiteSpace(uri.Host) ? uri.Host : bookmark.Url;
-        await _main.Services.Bookmarks.SaveAsync();
-        RefreshBookmarkGroups();
+        try
+        {
+            BookmarksGrid.CommitEdit(DataGridEditingUnit.Cell, true);
+            BookmarksGrid.CommitEdit(DataGridEditingUnit.Row, true);
+            foreach (var bookmark in _main.Services.Bookmarks.Items.Where(x => string.IsNullOrWhiteSpace(x.Title)))
+                bookmark.Title = Uri.TryCreate(bookmark.Url, UriKind.Absolute, out var uri) && !string.IsNullOrWhiteSpace(uri.Host) ? uri.Host : bookmark.Url;
+            await _main.Services.Bookmarks.SaveAsync();
+            RefreshBookmarkGroups();
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, LocalizationService.Text("Bookmarks"), MessageBoxButton.OK, MessageBoxImage.Warning); }
     }
-    private async void ImportBookmarks_Click(object sender, RoutedEventArgs e) { var d = new OpenFileDialog { Filter = "Bookmarks HTML|*.html;*.htm" }; if (d.ShowDialog() == true) { await _main.Services.Bookmarks.ImportHtmlAsync(d.FileName); RefreshBookmarkGroups(); } }
-    private async void ExportBookmarks_Click(object sender, RoutedEventArgs e) { var d = new SaveFileDialog { Filter = "HTML|*.html", FileName = "zzz-bookmarks.html" }; if (d.ShowDialog() == true) await _main.Services.Bookmarks.ExportHtmlAsync(d.FileName); }
+    private async void ImportBookmarks_Click(object sender, RoutedEventArgs e)
+    {
+        var d = new OpenFileDialog { Filter = "Bookmarks HTML|*.html;*.htm" };
+        if (d.ShowDialog() != true) return;
+        try { await _main.Services.Bookmarks.ImportHtmlAsync(d.FileName); RefreshBookmarkGroups(); }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, LocalizationService.Text("Bookmarks"), MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
+    private async void ExportBookmarks_Click(object sender, RoutedEventArgs e)
+    {
+        var d = new SaveFileDialog { Filter = "HTML|*.html", FileName = "zzz-bookmarks.html" };
+        if (d.ShowDialog() != true) return;
+        try { await _main.Services.Bookmarks.ExportHtmlAsync(d.FileName); }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, LocalizationService.Text("Bookmarks"), MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
     private void OpenHistory_Click(object sender, RoutedEventArgs e) { if (HistoryGrid.SelectedItem is HistoryEntry h) { _main.CreateTab(h.Url); Close(); } }
     private void HistoryGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e) => OpenHistory_Click(sender, e);
-    private async void RemoveHistory_Click(object sender, RoutedEventArgs e) { if (HistoryGrid.SelectedItem is HistoryEntry h) { await _main.Services.History.RemoveAsync(h); RefreshHistoryView(); } }
+    private async void RemoveHistory_Click(object sender, RoutedEventArgs e)
+    {
+        if (HistoryGrid.SelectedItem is not HistoryEntry h) return;
+        try { await _main.Services.History.RemoveAsync(h); RefreshHistoryView(); }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, LocalizationService.Text("History"), MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
     private async void ClearHistory_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new ClearDataWindow(new ZZZ.Configuration.ClearDataSelection { History = true, Cache = false, Cookies = false }, true) { Owner = this };
         if (dialog.ShowDialog() != true) return;
-        await _main.Services.History.ClearAsync(); RefreshHistoryView();
+        try { await _main.Services.History.ClearAsync(); RefreshHistoryView(); }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, LocalizationService.Text("History"), MessageBoxButton.OK, MessageBoxImage.Warning); }
     }
     private void NewScript_Click(object sender, RoutedEventArgs e) { var s = new UserScript { Name = "New script", Match = "*", Code = "// Runs after navigation\n" }; _scripts.Add(s); ScriptsGrid.SelectedItem = s; }
     private async void ImportScript_Click(object sender, RoutedEventArgs e)
@@ -61,11 +89,21 @@ public partial class LibraryWindow : Window
             var copy = Clone(imported);
             _scripts.Add(copy);
             ScriptsGrid.SelectedItem = copy;
+            await _main.ReapplySettingsAsync(reloadPages: true);
         }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, LocalizationService.Text("Userscripts"), MessageBoxButton.OK, MessageBoxImage.Warning); }
     }
     private void RemoveScript_Click(object sender, RoutedEventArgs e) { if (ScriptsGrid.SelectedItem is UserScript s && ConfirmSensitive("RemoveScript")) _scripts.Remove(s); }
-    private async void SaveScripts_Click(object sender, RoutedEventArgs e) { ScriptsGrid.CommitEdit(); await _main.Services.UserScripts.SaveAsync(_scripts); await _main.ReapplySettingsAsync(reloadPages: true); }
+    private async void SaveScripts_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            ScriptsGrid.CommitEdit();
+            await _main.Services.UserScripts.SaveAsync(_scripts);
+            await _main.ReapplySettingsAsync(reloadPages: true);
+        }
+        catch (Exception ex) { MessageBox.Show(this, LocalizationService.Text("ScriptSaveFailed") + Environment.NewLine + ex.Message, LocalizationService.Text("Userscripts"), MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
     private void ScriptsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e) { }
     private void BookmarkGroupFilterBox_SelectionChanged(object sender, SelectionChangedEventArgs e) => RefreshBookmarkView();
     private void BookmarkSearchBox_TextChanged(object sender, TextChangedEventArgs e) => RefreshBookmarkView();
@@ -120,8 +158,8 @@ public partial class LibraryWindow : Window
     {
         var image = await _main.Services.Favicons.GetOrFetchAsync(url);
         if (image is null) return;
-        foreach (var bookmark in _main.Services.Bookmarks.Items.Where(x => FaviconOrigin(x.Url) == origin)) bookmark.Favicon = image;
-        foreach (var entry in _main.Services.History.Items.Where(x => FaviconOrigin(x.Url) == origin)) entry.Favicon = image;
+        foreach (var bookmark in _main.Services.Bookmarks.Items.Where(x => FaviconOrigin(x.Url) == origin).ToArray()) bookmark.Favicon = image;
+        foreach (var entry in _main.Services.History.Items.Where(x => FaviconOrigin(x.Url) == origin).ToArray()) entry.Favicon = image;
     }
     private static string FaviconOrigin(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
         ? uri.GetLeftPart(UriPartial.Authority).ToLowerInvariant()

@@ -398,46 +398,50 @@ public partial class MainWindow : Window
 
     private async Task ExecuteActionAsync(string actionId, BrowserTabViewModel? target = null, int tabNumber = 0)
     {
-        var tab = target ?? ViewModel.SelectedTab;
-        var settings = ViewModel.Services.Settings.Current;
-        switch (actionId)
+        try
         {
-            case BrowserActionIds.NewTab: ViewModel.CreateTab(BrowserHome.GetHomeUrl(settings)); break;
-            case BrowserActionIds.NewPrivateTab: ViewModel.CreateTab(BrowserHome.GetHomeUrl(settings), true); break;
-            case BrowserActionIds.CloseTab when tab is not null: ViewModel.CloseTabCommand.Execute(tab); break;
-            case BrowserActionIds.ReopenClosedTab: ViewModel.ReopenClosedTabCommand.Execute(null); break;
-            case BrowserActionIds.FocusAddress: await RestoreChromeAsync(focusAddress: true, restoreAll: false); break;
-            case BrowserActionIds.RestoreInterface: await RestoreChromeAsync(focusAddress: false, restoreAll: true); break;
-            case BrowserActionIds.Reload: tab?.ReloadCommand.Execute(null); break;
-            case BrowserActionIds.Back: tab?.BackCommand.Execute(null); break;
-            case BrowserActionIds.Forward: tab?.ForwardCommand.Execute(null); break;
-            case BrowserActionIds.Bookmark: ViewModel.AddBookmarkCommand.Execute(null); break;
-            case BrowserActionIds.Library:
-                await ViewModel.Services.EnsureBackgroundInitializedAsync();
-                new LibraryWindow(ViewModel).ShowDialog();
-                break;
-            case BrowserActionIds.Downloads: new DownloadsWindow(ViewModel.Services.Downloads).Show(); break;
-            case BrowserActionIds.TaskManager: new TaskManagerWindow(ViewModel).Show(); break;
-            case BrowserActionIds.SavePdf: await (tab?.SaveAsPdfAsync() ?? Task.CompletedTask); break;
-            case BrowserActionIds.SaveMht: await (tab?.SaveAsMhtAsync() ?? Task.CompletedTask); break;
-            case BrowserActionIds.Print: tab?.Print(); break;
-            case BrowserActionIds.ReaderMode when tab is not null: await tab.ToggleReaderModeCommand.ExecuteAsync(null); break;
-            case BrowserActionIds.Find: ShowFind(tab); break;
-            case BrowserActionIds.NextTab: ViewModel.SelectAdjacentTab(1); break;
-            case BrowserActionIds.PreviousTab: ViewModel.SelectAdjacentTab(-1); break;
-            case BrowserActionIds.SelectTabNumber: ViewModel.SelectTabNumber(tabNumber); break;
-            case BrowserActionIds.CloseSplit: if (_splitTab is not null) CloseSplit(); break;
-            case BrowserActionIds.Fullscreen: ToggleFullscreen(); break;
-            case BrowserActionIds.DeveloperTools: OpenDeveloperTools(); break;
-            case BrowserActionIds.ClearData: await ClearBrowsingDataAsync(); break;
-            case BrowserActionIds.Grayscale:
-                settings.Ui.GrayscaleMode = !settings.Ui.GrayscaleMode;
-                await ViewModel.Services.Settings.SaveAsync();
-                await ViewModel.ReapplySettingsAsync();
-                break;
-            case BrowserActionIds.Settings: new SettingsWindow(ViewModel).ShowDialog(); break;
-            case BrowserActionIds.Exit: Close(); break;
+            var tab = target ?? ViewModel.SelectedTab;
+            var settings = ViewModel.Services.Settings.Current;
+            switch (actionId)
+            {
+                case BrowserActionIds.NewTab: ViewModel.CreateTab(BrowserHome.GetHomeUrl(settings)); break;
+                case BrowserActionIds.NewPrivateTab: ViewModel.CreateTab(BrowserHome.GetHomeUrl(settings), true); break;
+                case BrowserActionIds.CloseTab when tab is not null: ViewModel.CloseTabCommand.Execute(tab); break;
+                case BrowserActionIds.ReopenClosedTab: ViewModel.ReopenClosedTabCommand.Execute(null); break;
+                case BrowserActionIds.FocusAddress: await RestoreChromeAsync(focusAddress: true, restoreAll: false); break;
+                case BrowserActionIds.RestoreInterface: await RestoreChromeAsync(focusAddress: false, restoreAll: true); break;
+                case BrowserActionIds.Reload: tab?.ReloadCommand.Execute(null); break;
+                case BrowserActionIds.Back: tab?.BackCommand.Execute(null); break;
+                case BrowserActionIds.Forward: tab?.ForwardCommand.Execute(null); break;
+                case BrowserActionIds.Bookmark: ViewModel.AddBookmarkCommand.Execute(null); break;
+                case BrowserActionIds.Library:
+                    await ViewModel.Services.EnsureBackgroundInitializedAsync();
+                    new LibraryWindow(ViewModel).ShowDialog();
+                    break;
+                case BrowserActionIds.Downloads: new DownloadsWindow(ViewModel.Services.Downloads).Show(); break;
+                case BrowserActionIds.TaskManager: new TaskManagerWindow(ViewModel).Show(); break;
+                case BrowserActionIds.SavePdf: await (tab?.SaveAsPdfAsync() ?? Task.CompletedTask); break;
+                case BrowserActionIds.SaveMht: await (tab?.SaveAsMhtAsync() ?? Task.CompletedTask); break;
+                case BrowserActionIds.Print: tab?.Print(); break;
+                case BrowserActionIds.ReaderMode when tab is not null: await tab.ToggleReaderModeCommand.ExecuteAsync(null); break;
+                case BrowserActionIds.Find: ShowFind(tab); break;
+                case BrowserActionIds.NextTab: ViewModel.SelectAdjacentTab(1); break;
+                case BrowserActionIds.PreviousTab: ViewModel.SelectAdjacentTab(-1); break;
+                case BrowserActionIds.SelectTabNumber: ViewModel.SelectTabNumber(tabNumber); break;
+                case BrowserActionIds.CloseSplit: if (_splitTab is not null) CloseSplit(); break;
+                case BrowserActionIds.Fullscreen: ToggleFullscreen(); break;
+                case BrowserActionIds.DeveloperTools: OpenDeveloperTools(); break;
+                case BrowserActionIds.ClearData: await ClearBrowsingDataAsync(); break;
+                case BrowserActionIds.Grayscale:
+                    settings.Ui.GrayscaleMode = !settings.Ui.GrayscaleMode;
+                    await ViewModel.Services.Settings.SaveAsync();
+                    await ViewModel.ReapplySettingsAsync();
+                    break;
+                case BrowserActionIds.Settings: new SettingsWindow(ViewModel).ShowDialog(); break;
+                case BrowserActionIds.Exit: Close(); break;
+            }
         }
+        catch { }
     }
 
     private async Task RestoreChromeAsync(bool focusAddress, bool restoreAll)
@@ -484,9 +488,13 @@ public partial class MainWindow : Window
         };
         item.Click += async (_, _) =>
         {
-            ViewModel.Services.Settings.Current.Appearance = mode;
-            await ViewModel.Services.Settings.SaveAsync();
-            await ViewModel.ReapplySettingsAsync();
+            try
+            {
+                ViewModel.Services.Settings.Current.Appearance = mode;
+                await ViewModel.Services.Settings.SaveAsync();
+                await ViewModel.ReapplySettingsAsync();
+            }
+            catch { }
         };
         return item;
     }
@@ -497,6 +505,90 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog() != true) return;
         await ViewModel.Services.Privacy.ClearAsync(dialog.Selection);
         if (ViewModel.SelectedTab is { } tab) tab.Status = LocalizationService.Text("ClearComplete");
+    }
+
+    private async void ScriptsButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await ViewModel.Services.EnsureBackgroundInitializedAsync();
+            var menu = new ContextMenu { PlacementTarget = ScriptsButton };
+            var tab = ViewModel.SelectedTab;
+            var settings = ViewModel.Services.Settings.Current;
+            if (!settings.Advanced.EnableUserScripts)
+            {
+                menu.Items.Add(new MenuItem { Header = LocalizationService.Text("UserScriptsDisabledHint"), IsEnabled = false });
+            }
+            else
+            {
+                var commands = tab?.UserScriptMenuCommands.ToArray() ?? [];
+                if (commands.Length > 0)
+                {
+                    menu.Items.Add(new MenuItem { Header = LocalizationService.Text("ScriptCommands"), IsEnabled = false });
+                    var multiScript = commands.Select(x => x.ScriptId).Distinct(StringComparer.Ordinal).Count() > 1;
+                    foreach (var command in commands)
+                    {
+                        var label = multiScript && !string.IsNullOrWhiteSpace(command.ScriptName)
+                            ? $"{command.ScriptName} · {command.Caption}"
+                            : command.Caption;
+                        var item = new MenuItem { Header = label };
+                        item.Click += (_, _) => tab?.InvokeUserScriptCommand(command.CommandId);
+                        menu.Items.Add(item);
+                    }
+                }
+
+                var pageUrl = tab?.Url ?? string.Empty;
+                var matchingScripts = string.IsNullOrWhiteSpace(pageUrl)
+                    ? []
+                    : ViewModel.Services.UserScripts.Items.Where(x => UserScriptMatcher.IsMatch(x, pageUrl)).ToArray();
+                if (matchingScripts.Length > 0)
+                {
+                    if (menu.Items.Count > 0) menu.Items.Add(new Separator());
+                    menu.Items.Add(new MenuItem { Header = LocalizationService.Text("ActiveScriptsOnPage"), IsEnabled = false });
+                    foreach (var script in matchingScripts)
+                    {
+                        var toggle = new MenuItem
+                        {
+                            Header = string.IsNullOrWhiteSpace(script.Name) ? script.Id : script.Name,
+                            IsCheckable = true,
+                            IsChecked = script.Enabled
+                        };
+                        toggle.Click += async (_, _) =>
+                        {
+                            try
+                            {
+                                script.Enabled = !script.Enabled;
+                                await ViewModel.Services.UserScripts.SaveAsync(ViewModel.Services.UserScripts.Items.ToArray());
+                                await ViewModel.ReapplySettingsAsync(reloadPages: true);
+                            }
+                            catch (Exception ex)
+                            {
+                                MessageBox.Show(this, ex.Message, LocalizationService.Text("Userscripts"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                            }
+                        };
+                        menu.Items.Add(toggle);
+                    }
+                }
+
+                if (menu.Items.Count == 0)
+                    menu.Items.Add(new MenuItem { Header = LocalizationService.Text("NoActiveScripts"), IsEnabled = false });
+            }
+
+            menu.Items.Add(new Separator());
+            var manage = new MenuItem { Header = LocalizationService.Text("ManageUserscripts") };
+            manage.Click += async (_, _) =>
+            {
+                try
+                {
+                    await ViewModel.Services.EnsureBackgroundInitializedAsync();
+                    new LibraryWindow(ViewModel, initialTabIndex: 2).ShowDialog();
+                }
+                catch { }
+            };
+            menu.Items.Add(manage);
+            menu.IsOpen = true;
+        }
+        catch { }
     }
 
     private void MediaButton_Click(object sender, RoutedEventArgs e)
@@ -517,7 +609,7 @@ public partial class MainWindow : Window
         foreach (var media in tab?.MediaResources ?? [])
         {
             var item = new MenuItem { Header = media.ToString(), ToolTip = media.Url };
-            item.Click += (_, _) => Clipboard.SetText(media.Url);
+            item.Click += (_, _) => TrySetClipboardText(media.Url);
             if (!string.IsNullOrWhiteSpace(playerPath))
             {
                 var open = new MenuItem { Header = LocalizationService.Text("OpenExternal") };
@@ -525,13 +617,18 @@ public partial class MainWindow : Window
                 item.Items.Add(open);
             }
             var copy = new MenuItem { Header = LocalizationService.Text("CopyUrl") };
-            copy.Click += (_, _) => Clipboard.SetText(media.Url);
+            copy.Click += (_, _) => TrySetClipboardText(media.Url);
             item.Items.Add(copy);
             menu.Items.Add(item);
         }
         if (menu.Items.Count == 0)
             menu.Items.Add(new MenuItem { Header = LocalizationService.Text("NoMediaDetected"), IsEnabled = false });
         menu.IsOpen = true;
+    }
+
+    private static void TrySetClipboardText(string text)
+    {
+        try { Clipboard.SetText(text); } catch { }
     }
 
     private void OpenExternalPlayer(string playerPath, string url)

@@ -147,6 +147,7 @@ public interface IBrowserLifecycleService : IDisposable
     event EventHandler<BrowserKeyEventArgs>? KeyRequested;
     Task InitializeAsync(WebView2 view, BrowserTabViewModel tab, CancellationToken cancellationToken = default);
     Task ApplyCurrentSettingsAsync(bool reloadPages);
+    void InvokeUserScriptCommand(BrowserTabViewModel tab, string commandId);
     void SetActive(BrowserTabViewModel? activeTab);
     void Sleep(BrowserTabViewModel tab);
     void Close(BrowserTabViewModel tab);
@@ -179,6 +180,8 @@ public sealed class BrowserLifecycleService : IBrowserLifecycleService
     private readonly Dictionary<CoreWebView2, string> _userScriptIds = [];
     private readonly Dictionary<CoreWebView2, UserScriptBridge> _scriptBridges = [];
     private readonly Dictionary<CoreWebView2, UserScriptNetworkBroker> _scriptBrokers = [];
+    private readonly Dictionary<CoreWebView2, List<WeakReference<CoreWebView2Frame>>> _scriptFrames = [];
+    private readonly Dictionary<CoreWebView2, string> _defaultUserAgents = [];
     private readonly Dictionary<CoreWebView2, AdBlockElementPickerSession> _adBlockPickers = [];
     private readonly Dictionary<BrowserTabViewModel, CoreWebView2Environment> _tabEnvironments = [];
     private readonly object _environmentGate = new();
@@ -213,8 +216,12 @@ public sealed class BrowserLifecycleService : IBrowserLifecycleService
             foreach (var weak in _views.Values.ToArray())
             {
                 if (!weak.TryGetTarget(out var view) || view.CoreWebView2 is not { } core) continue;
-                await ApplyCosmeticRulesAsync(core, core.Source, _settings.Current.Advanced.EnableAdBlock);
-                if (_adBlockPickers.TryGetValue(core, out var picker)) await picker.ApplyFrameCosmeticRulesAsync();
+                try
+                {
+                    await ApplyCosmeticRulesAsync(core, core.Source, _settings.Current.Advanced.EnableAdBlock);
+                    if (_adBlockPickers.TryGetValue(core, out var picker)) await picker.ApplyFrameCosmeticRulesAsync();
+                }
+                catch { }
             }
         }));
     }
@@ -248,7 +255,7 @@ public sealed class BrowserLifecycleService : IBrowserLifecycleService
             view.PreviewKeyDown += (_, e) => OnWebViewPreviewKeyDown(tab, e);
             await ConfigureAsync(core, tab, cancellationToken);
             ThrowIfInitializationStopped(tab, cancellationToken);
-            if (!string.IsNullOrWhiteSpace(tab.Url)) view.Source = new Uri(tab.Url);
+            if (Uri.TryCreate(tab.Url, UriKind.Absolute, out var initialUri)) view.Source = initialUri;
         }
         catch
         {
@@ -323,12 +330,16 @@ public sealed class BrowserLifecycleService : IBrowserLifecycleService
             core.Profile.IsPasswordAutosaveEnabled = false;
         }
         var userAgent = ResolveUserAgent(cfg.Browser);
+        _defaultUserAgents[core] = core.Settings.UserAgent;
         if (!string.IsNullOrWhiteSpace(userAgent)) core.Settings.UserAgent = userAgent;
         core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
         core.WebResourceRequested += (_, e) => OnWebResourceRequested(tab, e);
         core.NavigationStarting += (_, e) =>
         {
-            core.Settings.UserAgent = IsGoogleTranslate(e.Uri) ? ChromeDesktopUserAgent : ResolveUserAgent(_settings.Current.Browser);
+            var resolved = IsGoogleTranslate(e.Uri) ? ChromeDesktopUserAgent : ResolveUserAgent(_settings.Current.Browser);
+            if (!string.IsNullOrWhiteSpace(resolved)) core.Settings.UserAgent = resolved;
+            else if (_defaultUserAgents.TryGetValue(core, out var defaultUa)) core.Settings.UserAgent = defaultUa;
+            if (_scriptBridges.TryGetValue(core, out var activeBridge)) activeBridge.ClearMenuCommands();
             tab.BeginNavigation(e.Uri);
         };
         core.SourceChanged += (_, _) =>
@@ -354,15 +365,13 @@ public sealed class BrowserLifecycleService : IBrowserLifecycleService
             : CoreWebView2TrackingPreventionLevel.Balanced;
         if (!tab.IsPrivate) _privacy.AttachProfile(core.Profile);
         var bridge = new UserScriptBridge(!tab.IsPrivate);
+        bridge.MenuCommandsChanged += (_, _) => tab.UpdateUserScriptMenuCommands(bridge.GetMenuCommands());
         _scriptBridges[core] = bridge;
         var networkBroker = new UserScriptNetworkBroker(core, _settings);
         bridge.AttachNetwork(networkBroker);
         _scriptBrokers[core] = networkBroker;
         try { core.AddHostObjectToScript("zzzUserscript", bridge); } catch { }
-        core.FrameCreated += (_, e) =>
-        {
-            try { e.Frame.AddHostObjectToScript("zzzUserscript", bridge, new[] { "*" }); } catch { }
-        };
+        core.FrameCreated += (_, e) => AttachScriptFrame(core, e.Frame, bridge);
         await RegisterDarkModeAsync(core);
         ThrowIfInitializationStopped(tab, cancellationToken);
         await RegisterGrayscaleModeAsync(core);
@@ -392,11 +401,48 @@ public sealed class BrowserLifecycleService : IBrowserLifecycleService
                         throw;
                     }
                 },
-                url => _settings.Current.Advanced.EnableAdBlock ? _adBlock.GetCosmeticCss(url) : string.Empty);
+                url => _settings.Current.Advanced.EnableAdBlock ? _adBlock.GetCosmeticCss(url) : string.Empty,
+                () => AdBlockElementPicker.ShouldShowContextMenu(_settings.Current.Advanced.EnableAdBlock, _settings.Current.Advanced.ShowAdBlockContextMenu));
             _adBlockPickers[core] = picker;
             ThrowIfInitializationStopped(tab, cancellationToken);
         }
         catch { tab.Status = LocalizationService.Text("AdBlockPickerUnavailable"); }
+    }
+
+    private void AttachScriptFrame(CoreWebView2 core, CoreWebView2Frame frame, UserScriptBridge bridge)
+    {
+        if (_isShuttingDown) return;
+        try { frame.AddHostObjectToScript("zzzUserscript", bridge, new[] { "*" }); } catch { }
+        if (!_scriptFrames.TryGetValue(core, out var frames)) _scriptFrames[core] = frames = [];
+        frames.Add(new WeakReference<CoreWebView2Frame>(frame));
+        // Never unsubscribe frame events inside Destroyed (WebView2 fail-fast risk).
+        frame.FrameCreated += (_, e) => AttachScriptFrame(core, e.Frame, bridge);
+    }
+
+    public void InvokeUserScriptCommand(BrowserTabViewModel tab, string commandId)
+    {
+        if (string.IsNullOrWhiteSpace(commandId)) return;
+        if (!_views.TryGetValue(tab, out var weak) || !weak.TryGetTarget(out var view) || view.CoreWebView2 is not { } core) return;
+        if (!_scriptBridges.TryGetValue(core, out var bridge)) return;
+        var payload = JsonSerializer.Serialize(new
+        {
+            kind = "zzz-userscript-menu-invoke",
+            token = bridge.SecretForBootstrap,
+            commandId
+        });
+        try { core.PostWebMessageAsJson(payload); } catch { }
+        if (_scriptFrames.TryGetValue(core, out var frames))
+        {
+            foreach (var weakFrame in frames.ToArray())
+            {
+                if (!weakFrame.TryGetTarget(out var frame)) continue;
+                try
+                {
+                    if (frame.IsDestroyed() == 0) frame.PostWebMessageAsJson(payload);
+                }
+                catch { }
+            }
+        }
     }
 
     private void OnWebResourceRequested(BrowserTabViewModel tab, CoreWebView2WebResourceRequestedEventArgs e)
@@ -419,7 +465,8 @@ public sealed class BrowserLifecycleService : IBrowserLifecycleService
         }
         if (cfg.Privacy.SendDoNotTrack) e.Request.Headers.SetHeader("DNT", "1");
         if (cfg.Privacy.SendGlobalPrivacyControl) e.Request.Headers.SetHeader("Sec-GPC", "1");
-        e.Request.Headers.SetHeader("Accept-Language", LocalizationService.CurrentLanguage);
+        if (e.ResourceContext == CoreWebView2WebResourceContext.Document)
+            e.Request.Headers.SetHeader("Accept-Language", LocalizationService.CurrentLanguage);
         if (tab.IsPrivate && cfg.Privacy.StrictPrivateTabs)
         {
             e.Request.Headers.SetHeader("Cache-Control", "no-store, max-age=0");
@@ -443,19 +490,21 @@ public sealed class BrowserLifecycleService : IBrowserLifecycleService
 
     private async Task OnWebResourceResponseReceivedAsync(CoreWebView2 core, BrowserTabViewModel tab, CoreWebView2WebResourceResponseReceivedEventArgs e)
     {
-        var url = e.Request.Uri;
-        if (_settings.Current.Privacy.BlockThirdPartyCookies && SiteClassifier.IsThirdParty(tab.Url, url))
-        {
-            try
-            {
-                var cookies = await core.CookieManager.GetCookiesAsync(url);
-                foreach (var cookie in cookies) core.CookieManager.DeleteCookie(cookie);
-            }
-            catch { }
-        }
-        if (!_settings.Current.Advanced.EnableResourceSniffer) return;
         try
         {
+            var url = e.Request.Uri;
+            if (_settings.Current.Privacy.BlockThirdPartyCookies &&
+                e.Response.Headers.Contains("Set-Cookie") &&
+                SiteClassifier.IsThirdParty(tab.Url, url))
+            {
+                try
+                {
+                    var cookies = await core.CookieManager.GetCookiesAsync(url);
+                    foreach (var cookie in cookies) core.CookieManager.DeleteCookie(cookie);
+                }
+                catch { }
+            }
+            if (!_settings.Current.Advanced.EnableResourceSniffer) return;
             var mime = Header(e.Response.Headers, "Content-Type");
             var disposition = Header(e.Response.Headers, "Content-Disposition");
             if (!TryMedia(e.Request.Uri, mime, disposition, out var kind)) return;
@@ -473,36 +522,40 @@ public sealed class BrowserLifecycleService : IBrowserLifecycleService
 
     private async Task OnNavigationCompletedAsync(CoreWebView2 core, BrowserTabViewModel tab, CoreWebView2NavigationCompletedEventArgs e)
     {
-        tab.IsLoading = false;
-        tab.CanGoBack = core.CanGoBack;
-        tab.CanGoForward = core.CanGoForward;
-        if (!e.IsSuccess) { tab.Status = $"Navigation error: {e.WebErrorStatus}"; return; }
-        if (_isShuttingDown) return;
-        tab.Status = string.Empty;
-        tab.RetryPendingReaderMode(core);
-        if (!tab.IsPrivate)
-            try { await _history.AddAsync(tab.Title, tab.Url); }
-            catch { /* History IO must never tear down the UI dispatcher. */ }
-        await UpdateFaviconAsync(core, tab);
-        var cfg = _settings.Current;
-        if (cfg.Advanced.EnableAdBlock) await ApplyCosmeticRulesAsync(core, tab.Url);
-        var darkScript = WebDarkModeService.ScriptFor(ThemeService.EffectiveWebDarkMode(cfg));
-        if (darkScript.Length > 0) await SafeScript(core, darkScript);
-        if (cfg.Ui.GrayscaleMode) await SafeScript(core, GrayscaleScript(true));
-        if (cfg.Browser.AutoTranslateForeignPages && cfg.Browser.TranslationProvider == TranslationProvider.Microsoft)
+        try
         {
-            try
+            tab.IsLoading = false;
+            tab.CanGoBack = core.CanGoBack;
+            tab.CanGoForward = core.CanGoForward;
+            if (!e.IsSuccess) { tab.Status = $"Navigation error: {e.WebErrorStatus}"; return; }
+            if (_isShuttingDown || tab.IsClosed) return;
+            tab.Status = string.Empty;
+            tab.RetryPendingReaderMode(core);
+            if (!tab.IsPrivate)
+                try { await _history.AddAsync(tab.Title, tab.Url); }
+                catch { /* History IO must never tear down the UI dispatcher. */ }
+            await UpdateFaviconAsync(core, tab);
+            var cfg = _settings.Current;
+            if (cfg.Advanced.EnableAdBlock) await ApplyCosmeticRulesAsync(core, tab.Url);
+            var darkScript = WebDarkModeService.ScriptFor(ThemeService.EffectiveWebDarkMode(cfg));
+            if (darkScript.Length > 0) await SafeScript(core, darkScript);
+            if (cfg.Ui.GrayscaleMode) await SafeScript(core, GrayscaleScript(true));
+            if (cfg.Browser.AutoTranslateForeignPages && cfg.Browser.TranslationProvider == TranslationProvider.Microsoft)
             {
-                var target = string.IsNullOrWhiteSpace(cfg.Browser.TranslationTargetLanguage) ? "zh-CN" : cfg.Browser.TranslationTargetLanguage;
-                if (await _translation.ShouldAutoTranslateAsync(core, target))
+                try
                 {
-                    tab.Status = LocalizationService.Text("Translating");
-                    var count = await _translation.TranslatePageAsync(core, target);
-                    tab.Status = count > 0 ? LocalizationService.Text("TranslationComplete") : string.Empty;
+                    var target = string.IsNullOrWhiteSpace(cfg.Browser.TranslationTargetLanguage) ? "zh-CN" : cfg.Browser.TranslationTargetLanguage;
+                    if (await _translation.ShouldAutoTranslateAsync(core, target))
+                    {
+                        tab.Status = LocalizationService.Text("Translating");
+                        var count = await _translation.TranslatePageAsync(core, target);
+                        tab.Status = count > 0 ? LocalizationService.Text("TranslationComplete") : string.Empty;
+                    }
                 }
+                catch { tab.Status = LocalizationService.Text("TranslationFailed"); }
             }
-            catch { tab.Status = LocalizationService.Text("TranslationFailed"); }
         }
+        catch { }
     }
 
     private void OnPermissionRequested(BrowserTabViewModel tab, CoreWebView2PermissionRequestedEventArgs e)
@@ -761,17 +814,20 @@ style.textContent='html{{filter:grayscale(1)!important}}';
         catch { }
 
         // WebView2 often exposes only a 16/32 px favicon even when the site's
-        // original ICO contains high-DPI frames. Upgrade once per origin from
-        // the site's own favicon.ico, without repeating requests on every tab.
+        // original ICO or explicit FaviconUri contains high-DPI frames. Upgrade
+        // once per origin only when the candidate actually has higher resolution.
         if (!tab.IsPrivate && Uri.TryCreate(sourceUrl, UriKind.Absolute, out var pageUri) &&
             _faviconUpgradeAttempts.Add(pageUri.GetLeftPart(UriPartial.Authority)))
         {
             try
             {
-                var image = await _favicons.GetOrFetchAsync(sourceUrl, persist: true, bypassCache: true);
-                if (!tab.IsClosed && string.Equals(tab.Url, sourceUrl, StringComparison.OrdinalIgnoreCase) && image is not null &&
-                    (tab.Favicon is not System.Windows.Media.Imaging.BitmapSource current || image is not System.Windows.Media.Imaging.BitmapSource candidate ||
-                     Math.Max(candidate.PixelWidth, candidate.PixelHeight) >= Math.Max(current.PixelWidth, current.PixelHeight)))
+                var currentMax = tab.Favicon is System.Windows.Media.Imaging.BitmapSource current
+                    ? Math.Max(current.PixelWidth, current.PixelHeight)
+                    : 0;
+                var explicitUri = string.Empty;
+                try { explicitUri = core.FaviconUri ?? string.Empty; } catch { }
+                var image = await _favicons.TryUpgradeAsync(sourceUrl, explicitUri, currentMax, persist: true);
+                if (!tab.IsClosed && string.Equals(tab.Url, sourceUrl, StringComparison.OrdinalIgnoreCase) && image is not null)
                     tab.Favicon = image;
             }
             catch { }
@@ -783,20 +839,33 @@ style.textContent='html{{filter:grayscale(1)!important}}';
         foreach (var weak in _views.Values.ToArray())
         {
             if (!weak.TryGetTarget(out var view) || view.CoreWebView2 is not { } core) continue;
-            core.Settings.AreDevToolsEnabled = _settings.Current.Advanced.EnableDeveloperTools;
-            view.DefaultBackgroundColor = ThemeService.WebBackgroundColor();
-            var userAgent = ResolveUserAgent(_settings.Current.Browser);
-            core.Settings.UserAgent = userAgent;
-            await RegisterDarkModeAsync(core);
-            await RegisterGrayscaleModeAsync(core);
-            await RegisterWebRtcProtectionAsync(core);
-            await RegisterUserScriptsAsync(core);
-            core.Profile.PreferredTrackingPreventionLevel = _settings.Current.Privacy.BlockThirdPartyCookies
-                ? CoreWebView2TrackingPreventionLevel.Strict
-                : CoreWebView2TrackingPreventionLevel.Balanced;
-            if (reloadPages) core.Reload();
-            else await ApplyCosmeticRulesAsync(core, core.Source, _settings.Current.Advanced.EnableAdBlock);
-            if (!reloadPages && _adBlockPickers.TryGetValue(core, out var picker)) await picker.ApplyFrameCosmeticRulesAsync();
+            try
+            {
+                core.Settings.AreDevToolsEnabled = _settings.Current.Advanced.EnableDeveloperTools;
+                view.DefaultBackgroundColor = ThemeService.WebBackgroundColor();
+                var userAgent = ResolveUserAgent(_settings.Current.Browser);
+                if (!string.IsNullOrWhiteSpace(userAgent)) core.Settings.UserAgent = userAgent;
+                else if (_defaultUserAgents.TryGetValue(core, out var defaultUa)) core.Settings.UserAgent = defaultUa;
+                await RegisterDarkModeAsync(core);
+                await RegisterGrayscaleModeAsync(core);
+                await RegisterWebRtcProtectionAsync(core);
+                await RegisterUserScriptsAsync(core);
+                core.Profile.PreferredTrackingPreventionLevel = _settings.Current.Privacy.BlockThirdPartyCookies
+                    ? CoreWebView2TrackingPreventionLevel.Strict
+                    : CoreWebView2TrackingPreventionLevel.Balanced;
+                if (reloadPages) core.Reload();
+                else
+                {
+                    var effectiveMode = ThemeService.EffectiveWebDarkMode(_settings.Current);
+                    var darkScript = effectiveMode == WebContentDarkMode.Off
+                        ? WebDarkModeService.ResetScript
+                        : WebDarkModeService.ScriptFor(effectiveMode);
+                    if (darkScript.Length > 0) await SafeScript(core, darkScript);
+                    await ApplyCosmeticRulesAsync(core, core.Source, _settings.Current.Advanced.EnableAdBlock);
+                    if (_adBlockPickers.TryGetValue(core, out var picker)) await picker.ApplyFrameCosmeticRulesAsync();
+                }
+            }
+            catch { }
         }
     }
 
@@ -912,6 +981,8 @@ style.textContent='html{{filter:grayscale(1)!important}}';
                     _webRtcScriptIds.Remove(core);
                     _userScriptIds.Remove(core);
                     _scriptBridges.Remove(core);
+                    _scriptFrames.Remove(core);
+                    _defaultUserAgents.Remove(core);
                     if (_adBlockPickers.TryGetValue(core, out var picker)) { _adBlockPickers.Remove(core); picker.Dispose(); }
                     if (_scriptBrokers.TryGetValue(core, out var broker)) { _scriptBrokers.Remove(core); broker.Dispose(); }
                     if (tab.IsPrivate && !_isShuttingDown) _ = core.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.AllProfile);

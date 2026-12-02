@@ -1,7 +1,7 @@
 <Window x:Class="ZZZ.Views.LibraryWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Style="{StaticResource AppWindowStyle}"
         Title="{DynamicResource Library}" Height="620" Width="840" MinHeight="460" MinWidth="650" WindowStartupLocation="CenterOwner">
     <Border Background="{DynamicResource WindowBrush}" Padding="14">
-        <TabControl Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}" BorderBrush="{DynamicResource LineBrush}">
+        <TabControl x:Name="LibraryTabs" Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}" BorderBrush="{DynamicResource LineBrush}">
             <TabItem Header="{DynamicResource Bookmarks}">
                 <Grid Margin="8"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="220"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Text="{DynamicResource BookmarkGroup}" VerticalAlignment="Center" Margin="0,0,8,0"/><ComboBox x:Name="BookmarkGroupFilterBox" Grid.Column="1" SelectionChanged="BookmarkGroupFilterBox_SelectionChanged"/><TextBlock Grid.Column="2" Text="{DynamicResource Search}" VerticalAlignment="Center" Margin="12,0,8,0"/><TextBox x:Name="BookmarkSearchBox" Grid.Column="3" Padding="10,6" ToolTip="{DynamicResource SearchBookmarks}" TextChanged="BookmarkSearchBox_TextChanged"/></Grid>

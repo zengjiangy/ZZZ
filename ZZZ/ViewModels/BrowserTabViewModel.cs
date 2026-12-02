@@ -43,8 +43,10 @@ public partial class BrowserTabViewModel : ObservableObject
     [ObservableProperty] private int startPageRevision;
     [ObservableProperty] private bool isReaderMode;
     public ObservableCollection<MediaResource> MediaResources { get; } = [];
+    public ObservableCollection<UserScriptMenuCommand> UserScriptMenuCommands { get; } = [];
     public double ZoomFactor { get; private set; } = 1;
     public bool HasMedia => MediaResources.Count > 0;
+    public bool HasUserScriptCommands => UserScriptMenuCommands.Count > 0;
     public bool IsStartPage => BrowserHome.IsStartPage(Url);
     public bool IsPrivate { get; }
     public bool IsClosed { get; private set; }
@@ -98,12 +100,34 @@ public partial class BrowserTabViewModel : ObservableObject
         Url = target;
         Favicon = BrowserHome.IsStartPage(target) || IsPrivate ? null : _services.Favicons.GetCached(target);
         Status = string.Empty;
-        App.Current.Dispatcher.Invoke(() =>
+        void ClearDynamic()
         {
             MediaResources.Clear();
             OnPropertyChanged(nameof(HasMedia));
-        });
+            UserScriptMenuCommands.Clear();
+            OnPropertyChanged(nameof(HasUserScriptCommands));
+        }
+        var dispatcher = App.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess()) ClearDynamic();
+        else dispatcher.Invoke(ClearDynamic);
     }
+
+    public void UpdateUserScriptMenuCommands(IReadOnlyList<UserScriptMenuCommand> commands)
+    {
+        void Apply()
+        {
+            UserScriptMenuCommands.Clear();
+            foreach (var command in commands) UserScriptMenuCommands.Add(command);
+            OnPropertyChanged(nameof(HasUserScriptCommands));
+        }
+        var dispatcher = App.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess()) Apply();
+        else dispatcher.BeginInvoke(new Action(Apply));
+    }
+
+    public void ClearUserScriptMenuCommands() => UpdateUserScriptMenuCommands(Array.Empty<UserScriptMenuCommand>());
+
+    public void InvokeUserScriptCommand(string commandId) => _services.Browser.InvokeUserScriptCommand(this, commandId);
 
     public void NavigateAddress()
     {
@@ -430,7 +454,9 @@ return true;
               if(/^https?:/i.test(href)){target.setAttribute('href',href);target.setAttribute('target','_blank');target.setAttribute('rel','noreferrer noopener');}
             }
             if(tag==='IMG'){
-              const src=node.currentSrc||node.src||'';
+              const rawSrc=node.currentSrc||node.getAttribute('src')||node.src||'';
+              const lazySrc=node.getAttribute('data-src')||node.getAttribute('data-original')||node.getAttribute('data-actualsrc')||'';
+              const src=(!rawSrc||/^data:image\/svg/i.test(rawSrc))&&lazySrc?lazySrc:rawSrc;
               if(/^https?:/i.test(src)||/^data:image\/(?:png|jpe?g|gif|webp);/i.test(src)){
                 target.setAttribute('src',src);target.setAttribute('loading','lazy');target.setAttribute('decoding','async');
               }
@@ -506,7 +532,8 @@ return true;
     {
         if (_view?.CoreWebView2 is not { } core || string.IsNullOrWhiteSpace(query)) return;
         var encoded = JsonSerializer.Serialize(query);
-        await core.ExecuteScriptAsync($"window.find({encoded}, false, {(backwards ? "true" : "false")}, true, false, true, false)");
+        try { await core.ExecuteScriptAsync($"window.find({encoded}, false, {(backwards ? "true" : "false")}, true, false, true, false)"); }
+        catch { }
     }
 
     public void ZoomBy(double delta)

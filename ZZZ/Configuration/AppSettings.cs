@@ -105,6 +105,7 @@ public sealed class LegalSettings
 public sealed class AdvancedSettings
 {
     public bool EnableAdBlock { get; set; } = true;
+    public bool ShowAdBlockContextMenu { get; set; } = true;
     public bool EnableResourceSniffer { get; set; } = true;
     public bool EnableUserScripts { get; set; } = true;
     public bool EnableDeveloperTools { get; set; } = true;

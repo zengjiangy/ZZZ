@@ -21,9 +21,7 @@ public static class MediaPlaybackPolicy
         // Bilibili and YouTube deliver Media Source Extension segments from
         // dedicated CDNs. WebView2 can classify these requests as Fetch/Other,
         // so protect only their explicit playback paths.
-        if (IsBilibili(document.Host) && IsBiliVideo(request.Host) &&
-            request.AbsolutePath.StartsWith("/upgcxcode/", StringComparison.OrdinalIgnoreCase) &&
-            request.AbsolutePath.EndsWith(".m4s", StringComparison.OrdinalIgnoreCase))
+        if (IsBilibili(document.Host) && IsBiliVideo(request.Host) && IsBilibiliPlaybackPath(request.AbsolutePath))
             return true;
 
         return IsYouTube(document.Host) && IsGoogleVideo(request.Host) &&
@@ -36,7 +34,23 @@ public static class MediaPlaybackPolicy
 
     private static bool IsBiliVideo(string host) =>
         host.Equals("bilivideo.com", StringComparison.OrdinalIgnoreCase) ||
-        host.EndsWith(".bilivideo.com", StringComparison.OrdinalIgnoreCase);
+        host.EndsWith(".bilivideo.com", StringComparison.OrdinalIgnoreCase) ||
+        host.Equals("bilivideo.cn", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".bilivideo.cn", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsBilibiliPlaybackPath(string path)
+    {
+        var hasPrefix = path.StartsWith("/upgcxcode/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/dspxcode/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/v1/resource/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/live-bvc/", StringComparison.OrdinalIgnoreCase);
+        if (!hasPrefix) return false;
+        return path.EndsWith(".m4s", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith(".flv", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith(".ts", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static bool IsYouTube(string host) =>
         host.Equals("youtube.com", StringComparison.OrdinalIgnoreCase) ||

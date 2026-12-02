@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.3.2 - 2026-12-02
+
+- 修复网页右键时误弹出“标记为广告”浮层遮挡网站自身右键菜单的问题：普通右键与网站自定义右键菜单不再自动触发浮层；仅在页面屏蔽原生右键且同时按住 `Shift` 右键时弹出兜底菜单，并在“设置 → 高级 → 内容增强与开发”新增开关控制是否显示该右键入口（#13）。
+- 重做用户脚本菜单与兼容性支持（#12）：
+  - 工具栏新增用户脚本入口按钮，可直接触发脚本通过 `GM_registerMenuCommand` 注册的设置/菜单命令、快速启停当前页面匹配的脚本，并直达用户脚本管理页；导入 `.user.js` 后立即应用。
+  - 移除全局强制 `'use strict'` 对传统脚本及 `@require` 库的破坏；修正 `http*://`、`*.` 子域、`/regex/` 正则匹配与 `@exclude-match`；修正 `GM_getValue` / `GM_setValue` 对 `undefined` 的处理及 `GM_getResourceText` 同步桥接；补齐 `GM_unregisterMenuCommand`、`GM_addElement`、`GM_addValueChangeListener`、`GM_getValues`/`GM_setValues`/`GM_deleteValues`、`GM_log`、`GM_info.scriptMetaStr`、子框架消息转发与 `@run-at document-body`。
+- 进一步优化哔哩哔哩等视频站播放与拖动进度条流畅度（#11）：第三方 Cookie 严格清理仅在响应包含 `Set-Cookie` 时查询 CookieManager，避免海量媒体分片在 UI 线程触发不必要 IPC；`Accept-Language` 仅对文档请求注入；广告规则引擎在未命中拦截规则时跳过例外表匹配；扩展 `MediaPlaybackPolicy` 覆盖 `bilivideo.cn` 及番剧/直播等媒体路径。
+- 修复深色切换回浅色主题时网页残留暗色样式覆盖与 `PreferredColorScheme` 未切回浅色的问题。
+- 修复 favicon 缓存解码时把 16px 小图强制拉伸为 128px 导致分辨率比较失真、以及低清 `/favicon.ico` 覆盖高清图标的问题；优先尝试页面原生 `FaviconUri` 且仅在分辨率更高时才升级替换。
+- 强化异常防护与升级兼容性：空缺的“设置”“恢复浏览器界面”菜单项会在加载配置时自动补回，修复多项文件/剪贴板/导航/单实例唤醒边界问题，并统一多语言界面文案。
+- 版本、三架构构建、GitHub Release、R2 下载服务、下载 worker 的 `latest` 别名与官方网站同步更新到 2.3.2。
+
 ## 2.3.1 - 2026-10-31
 
 - 重做阅读模式的正文保留与页面隔离：正文复制到独立固定画布并隐藏原页面，提取改为按段落文字量、段落数与标点综合评分，保留 `span` 等行内元素，短文章不再被判为空而放弃，滚动、字号与深浅色全部独立于原网站。
