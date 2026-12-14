@@ -63,15 +63,22 @@ public static class ShortcutRouter
         foreach (var binding in bindings)
         foreach (var gesture in SplitGestures(binding.Gesture))
         {
-            string canonical;
-            if (TryParseGesture(gesture, out var key, out var modifiers)) canonical = Format(key, modifiers);
+            if (TryParseGesture(gesture, out var key, out var modifiers))
+            {
+                var canonical = Format(key, modifiers);
+                if (!seen.Add(canonical)) return canonical;
+            }
             else if (TryParseTabRange(gesture, out modifiers))
             {
-                canonical = Format(Key.D1, modifiers);
-                canonical = canonical.Substring(0, canonical.Length - 1) + "1-9";
+                var rangePrefix = Format(Key.D1, modifiers);
+                var rangeLabel = rangePrefix.Substring(0, rangePrefix.Length - 1) + "1-9";
+                if (!seen.Add(rangeLabel)) return rangeLabel;
+                for (var digit = Key.D1; digit <= Key.D9; digit++)
+                {
+                    var expanded = Format(digit, modifiers);
+                    if (!seen.Add(expanded)) return expanded;
+                }
             }
-            else continue;
-            if (!seen.Add(canonical)) return canonical;
         }
         return null;
     }

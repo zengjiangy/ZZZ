@@ -64,4 +64,6 @@
     <sys:String x:Key="FocusAddressBar">聚焦地址栏（自动恢复）</sys:String><sys:String x:Key="RestoreInterface">恢复浏览器界面</sys:String><sys:String x:Key="ReopenClosedTab">重新打开关闭的标签页</sys:String><sys:String x:Key="NextTab">下一个标签页</sys:String><sys:String x:Key="PreviousTab">上一个标签页</sys:String><sys:String x:Key="SelectTabByNumber">按序号切换标签页（1–9）</sys:String>
     <sys:String x:Key="ShowAdBlockContextMenu">在网页右键菜单中显示“标记为广告”</sys:String><sys:String x:Key="ShowAdBlockContextMenuHint">关闭后不再向网页右键菜单添加广告标记入口，也不会在网站自定义菜单上弹出兜底菜单。</sys:String>
     <sys:String x:Key="ScriptCommands">脚本菜单命令</sys:String><sys:String x:Key="ActiveScriptsOnPage">此页面匹配的脚本</sys:String><sys:String x:Key="NoActiveScripts">当前页面没有匹配的脚本或命令</sys:String><sys:String x:Key="UserScriptsDisabledHint">用户脚本已关闭</sys:String><sys:String x:Key="ManageUserscripts">管理用户脚本…</sys:String><sys:String x:Key="ScriptSaveFailed">无法保存用户脚本。</sys:String>
+    <sys:String x:Key="CompactMode">紧凑模式</sys:String><sys:String x:Key="CompactModeHint">缩小标签栏、地址栏、工具栏与状态栏的高度，把更多空间留给网页内容。</sys:String>
+    <sys:String x:Key="AutoHideAddressBar">自动隐藏地址栏与工具栏</sys:String><sys:String x:Key="AutoHideAddressBarHint">平时收起工具栏与地址栏，将鼠标移至顶部触发条、标签栏，或按 Ctrl+L / Alt+D 时自动展开。</sys:String><sys:String x:Key="RevealAddressBar">点击或悬停以显示地址栏与工具栏（Ctrl+L）</sys:String>
 </ResourceDictionary>

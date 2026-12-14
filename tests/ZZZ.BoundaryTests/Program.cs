@@ -314,9 +314,82 @@ using (var smallPngStream = new MemoryStream())
 var emptyMenuSettings = new AppSettings { Menu = new List<MenuActionSetting>() };
 BrowserActionCatalog.Normalize(emptyMenuSettings);
 Check(emptyMenuSettings.Menu.Any(x => x.ActionId == BrowserActionIds.Settings && x.Visible) &&
-      emptyMenuSettings.Menu.Any(x => x.ActionId == BrowserActionIds.RestoreInterface && x.Visible),
-    "menu normalization restores mandatory recovery entries even when missing from imported settings");
-Check(AppVersion.Current == "2.3.2", "product version is bumped to 2.3.2");
+      emptyMenuSettings.Menu.Any(x => x.ActionId == BrowserActionIds.RestoreInterface && x.Visible) &&
+      emptyMenuSettings.Menu.Any(x => x.ActionId == BrowserActionIds.CompactMode) &&
+      emptyMenuSettings.Menu.Any(x => x.ActionId == BrowserActionIds.AutoHideAddressBar),
+    "menu normalization restores mandatory recovery entries and includes compact/auto-hide actions");
+Check(AppVersion.Current == "2.3.3", "product version is bumped to 2.3.3");
+
+// 2.3.3: compact mode metrics, auto-hide address bar, fullscreen binding safety,
+// reopen-closed-tab CanExecute state, dark-mode observer cleanup, and shortcut overlap detection.
+Check(ShortcutRouter.FindDuplicateGesture(new[]
+{
+    new ShortcutSetting { ActionId = BrowserActionIds.SelectTabNumber, Gesture = "Ctrl+1-9" },
+    new ShortcutSetting { ActionId = BrowserActionIds.NewTab, Gesture = "Ctrl+1" }
+}) == "Ctrl+1", "shortcut conflict check catches single-digit overlap with Ctrl+1-9");
+
+Check(WebDarkModeService.ForceScript.Contains("__zzzStrongDarkObserver") &&
+      WebDarkModeService.ForceScript.Contains("__zzzStrongDarkRestorers") &&
+      WebDarkModeService.ResetScript.Contains("__zzzStrongDarkObserver.disconnect()") &&
+      WebDarkModeService.ResetScript.Contains("zzzForceDark"),
+    "force dark mode tracks its observer and inline overrides so reset cleanly restores light pages");
+
+try
+{
+    using var chromeServices = new AppServices();
+    chromeServices.Workspaces.Items.Add(new WorkspaceDefinition { Id = "default", Name = "Default" });
+    chromeServices.Workspaces.SetActive("default");
+    var chromeVm = new MainViewModel(chromeServices);
+    var normalTabBarHeight = chromeVm.HorizontalTabBarHeight;
+    var normalAddressHeight = chromeVm.AddressBarHeight;
+    var normalVerticalWidth = chromeVm.VerticalTabBarWidth;
+    var normalVerticalHeight = chromeVm.VerticalTabHeight;
+
+    chromeServices.Settings.Current.Ui.CompactMode = true;
+    chromeVm.RefreshChromeLayout();
+    Check(chromeVm.IsCompactMode &&
+          chromeVm.HorizontalTabBarHeight < normalTabBarHeight &&
+          chromeVm.AddressBarHeight < normalAddressHeight &&
+          chromeVm.VerticalTabHeight < normalVerticalHeight &&
+          chromeVm.VerticalTabBarWidth < normalVerticalWidth,
+        "compact mode shrinks horizontal tab bar, address bar, and vertical sidebar dimensions");
+
+    chromeServices.Settings.Current.Ui.VerticalTabsCollapsed = true;
+    chromeVm.RefreshChromeLayout();
+    Check(!chromeVm.AreVerticalTabsExpanded && chromeVm.VerticalTabBarWidth == 48,
+        "collapsed vertical tab bar narrows cleanly in compact mode");
+
+    chromeServices.Settings.Current.Ui.AutoHideAddressBar = true;
+    chromeVm.RefreshChromeLayout();
+    Check(!chromeVm.ShowToolbarBar && chromeVm.ShowAutoHideToolbarTrigger,
+        "auto-hide address bar collapses the toolbar into the top reveal trigger");
+    chromeVm.IsAutoHideToolbarRevealed = true;
+    Check(chromeVm.ShowToolbarBar && !chromeVm.ShowAutoHideToolbarTrigger,
+        "revealing auto-hide address bar shows the toolbar and hides the trigger");
+
+    chromeServices.Settings.Current.Ui.UseVerticalTabs = true;
+    chromeVm.RefreshChromeLayout();
+    chromeVm.IsFullscreen = true;
+    Check(!chromeVm.ShowVerticalTabBar && !chromeVm.ShowHorizontalTabBar && !chromeVm.ShowToolbarBar && !chromeVm.ShowAutoHideToolbarTrigger && !chromeVm.ShowStatusBar,
+        "fullscreen hides all browser chrome through view-model state");
+    chromeVm.IsFullscreen = false;
+    Check(chromeVm.ShowVerticalTabBar && chromeVm.ShowStatusBar && chromeVm.ShowAutoHideToolbarTrigger,
+        "exiting fullscreen restores tab bar, status bar, and auto-hide trigger without breaking bindings");
+
+    Check(!chromeVm.CanReopenClosedTab && !chromeVm.ReopenClosedTabCommand.CanExecute(null),
+        "reopen-closed-tab command starts disabled when no public tab has been closed");
+    chromeVm.CreateTab("https://reopen-context.example/");
+    var tabToClose = chromeVm.SelectedTab!;
+    chromeVm.CloseTabCommand.Execute(tabToClose);
+    Check(chromeVm.CanReopenClosedTab && chromeVm.ReopenClosedTabCommand.CanExecute(null),
+        "closing a public tab enables the reopen-closed-tab command for tab context menus");
+    chromeVm.ReopenClosedTabCommand.Execute(null);
+    Check(chromeVm.SelectedTab?.Url == "https://reopen-context.example/" && !chromeVm.CanReopenClosedTab,
+        "executing reopen-closed-tab restores the last closed page and updates command state");
+}
+catch (Exception ex) { Check(false, $"2.3.3 chrome/reopen VM test threw {ex.GetType().FullName}: {ex.Message}"); }
+
+CheckCollapsedVerticalTabWpfInteraction();
 
 // 2.2.2: closed public tabs can be reopened; private tabs and the built-in
 // start page must never enter the reopen list.
@@ -687,6 +760,195 @@ async Task CheckAdBlockManagerUpdatesAsync()
         rootField.SetValue(null, originalRoot);
         try { if (Directory.Exists(isolatedRoot)) Directory.Delete(isolatedRoot, true); } catch { }
     }
+}
+
+void CheckCollapsedVerticalTabWpfInteraction()
+{
+    Exception? threadError = null;
+    var okCollapsedClick = false;
+    var okContextMenuReopen = false;
+    var okFullscreenVisibilityPreserved = false;
+    var okCompactRenderedHeights = false;
+    var okAutoHideWpfVisibility = false;
+    var okSettingsWindowLoads = false;
+    var okHorizontalFaviconClick = false;
+    var okLanguagesValid = false;
+
+    var sta = new Thread(() =>
+    {
+        try
+        {
+            if (System.Windows.Application.Current is null)
+            {
+                var app = new ZZZ.App();
+                app.InitializeComponent();
+            }
+            LocalizationService.Apply("zh-CN");
+
+            // Verify all 10 language resource dictionaries load cleanly and contain 2.3.3 strings.
+            var requiredKeys = new[] { "ReopenClosedTab", "CompactMode", "CompactModeHint", "AutoHideAddressBar", "AutoHideAddressBarHint", "RevealAddressBar" };
+            okLanguagesValid = LocalizationService.Languages
+                .Where(x => x.Code != "auto")
+                .All(lang =>
+                {
+                    var dict = new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri($"/ZZZ;component/Resources/Languages/Strings.{lang.Code}.xaml", UriKind.Relative)
+                    };
+                    return requiredKeys.All(k => dict.Contains(k) && !string.IsNullOrWhiteSpace(dict[k]?.ToString()));
+                });
+
+            using var services = new AppServices();
+            typeof(ZZZ.App).GetProperty("Services")?.SetValue(null, services);
+            services.Workspaces.Items.Add(new WorkspaceDefinition { Id = "default", Name = "Default" });
+            services.Workspaces.SetActive("default");
+            services.Settings.Current.Ui.UseVerticalTabs = true;
+            services.Settings.Current.Ui.VerticalTabsCollapsed = true;
+            var vm = new MainViewModel(services);
+            vm.CreateTab("https://alpha.example/");
+            var alpha = vm.SelectedTab!;
+            vm.CreateTab("https://beta.example/");
+            var beta = vm.SelectedTab!;
+            // Keep initial tab on start page so the offscreen test window does not launch WebView2 processes.
+            vm.CreateTab(BrowserHome.StartPageUrl);
+
+            var window = new ZZZ.MainWindow
+            {
+                DataContext = vm,
+                ShowActivated = false,
+                WindowStartupLocation = System.Windows.WindowStartupLocation.Manual,
+                Left = -20000,
+                Top = -20000
+            };
+            window.Show();
+            window.UpdateLayout();
+
+            // Locate the collapsed vertical tab item for `alpha` and invoke its full-tab button (which hosts the favicon).
+            var verticalList = (System.Windows.Controls.ListBox)window.FindName("VerticalTabsList")!;
+            verticalList.UpdateLayout();
+            var alphaContainer = verticalList.ItemContainerGenerator.ContainerFromItem(alpha) as System.Windows.Controls.ListBoxItem;
+            alphaContainer?.ApplyTemplate();
+            alphaContainer?.UpdateLayout();
+            var selectButton = alphaContainer is null ? null : FindDescendant<System.Windows.Controls.Button>(alphaContainer, b => b.Name == "VerticalSelectButton");
+            var titleText = alphaContainer is null ? null : FindDescendant<System.Windows.Controls.TextBlock>(alphaContainer, t => t.Name == "VerticalTitleText");
+            var closeButton = alphaContainer is null ? null : FindDescendant<System.Windows.Controls.Button>(alphaContainer, b => b.Name == "VerticalCloseButton");
+            var tabGrid = alphaContainer is null ? null : FindDescendant<System.Windows.Controls.Grid>(alphaContainer, g => g.Name == "VerticalTabGrid");
+
+            if (selectButton is not null &&
+                selectButton.IsVisible &&
+                titleText?.Visibility == System.Windows.Visibility.Collapsed &&
+                closeButton?.Visibility == System.Windows.Visibility.Collapsed &&
+                selectButton.Command is not null &&
+                selectButton.Command.CanExecute(selectButton.CommandParameter))
+            {
+                selectButton.Command.Execute(selectButton.CommandParameter);
+                okCollapsedClick = ReferenceEquals(vm.SelectedTab, alpha);
+            }
+
+            // Verify right-click context menu on a tab exposes ReopenClosedTab and executes cleanly.
+            var reopenItem = tabGrid?.ContextMenu?.Items.OfType<System.Windows.Controls.MenuItem>()
+                .FirstOrDefault(x => string.Equals(x.Tag as string, BrowserActionIds.ReopenClosedTab, StringComparison.OrdinalIgnoreCase));
+            vm.CloseTabCommand.Execute(beta);
+            if (reopenItem?.Command is not null && reopenItem.Command.CanExecute(reopenItem.CommandParameter))
+            {
+                reopenItem.Command.Execute(reopenItem.CommandParameter);
+                okContextMenuReopen = vm.SelectedTab?.Url == "https://beta.example/";
+            }
+
+            // Verify compact mode actually reduces rendered TabBar and AddressBox heights in WPF layout,
+            // and horizontal tab select button (wrapping favicon + title) switches tabs cleanly.
+            services.Settings.Current.Ui.UseVerticalTabs = false;
+            services.Settings.Current.Ui.CompactMode = false;
+            vm.RefreshChromeLayout();
+            window.UpdateLayout();
+            var tabBar = (System.Windows.Controls.Border)window.FindName("TabBar")!;
+            var addressBox = (System.Windows.Controls.TextBox)window.FindName("AddressBox")!;
+            var horizontalList = (System.Windows.Controls.ListBox)window.FindName("HorizontalTabsList")!;
+            horizontalList.UpdateLayout();
+            var horizontalAlphaContainer = horizontalList.ItemContainerGenerator.ContainerFromItem(alpha) as System.Windows.Controls.ListBoxItem;
+            horizontalAlphaContainer?.ApplyTemplate();
+            horizontalAlphaContainer?.UpdateLayout();
+            var horizontalSelectButton = horizontalAlphaContainer is null
+                ? null
+                : FindDescendant<System.Windows.Controls.Button>(horizontalAlphaContainer, b => b.Tag is not string);
+            if (horizontalSelectButton?.Command is not null && horizontalSelectButton.Command.CanExecute(horizontalSelectButton.CommandParameter))
+            {
+                horizontalSelectButton.Command.Execute(horizontalSelectButton.CommandParameter);
+                okHorizontalFaviconClick = ReferenceEquals(vm.SelectedTab, alpha);
+            }
+            var normalTabBarActual = tabBar.ActualHeight;
+            var normalAddressActual = addressBox.ActualHeight;
+            services.Settings.Current.Ui.CompactMode = true;
+            vm.RefreshChromeLayout();
+            window.UpdateLayout();
+            okCompactRenderedHeights = normalTabBarActual >= 48 && tabBar.ActualHeight <= 35 &&
+                normalAddressActual >= 39 && addressBox.ActualHeight <= 29;
+
+            // Verify SettingsWindow instantiates cleanly with the new CompactMode / AutoHideAddressBar controls.
+            var settingsWindow = new ZZZ.Views.SettingsWindow(vm);
+            settingsWindow.Measure(new System.Windows.Size(1000, 740));
+            okSettingsWindowLoads = settingsWindow.FindName("ShowToolbarCheck") is System.Windows.Controls.CheckBox &&
+                settingsWindow.FindName("EnableAdBlockCheck") is System.Windows.Controls.CheckBox;
+
+            // Verify auto-hide address bar toggles Toolbar vs ToolbarRevealTrigger in WPF visual tree.
+            var toolbar = (System.Windows.Controls.Border)window.FindName("Toolbar")!;
+            var revealTrigger = (System.Windows.Controls.Border)window.FindName("ToolbarRevealTrigger")!;
+            services.Settings.Current.Ui.AutoHideAddressBar = true;
+            vm.RefreshChromeLayout();
+            window.UpdateLayout();
+            var collapsedState = toolbar.Visibility == System.Windows.Visibility.Collapsed &&
+                revealTrigger.Visibility == System.Windows.Visibility.Visible;
+            vm.IsAutoHideToolbarRevealed = true;
+            window.UpdateLayout();
+            var revealedState = toolbar.Visibility == System.Windows.Visibility.Visible &&
+                revealTrigger.Visibility == System.Windows.Visibility.Collapsed;
+            okAutoHideWpfVisibility = collapsedState && revealedState;
+
+            // Verify F11 fullscreen toggle does not wipe out XAML visibility bindings on VerticalTabBar/TabBar/Toolbar.
+            services.Settings.Current.Ui.UseVerticalTabs = true;
+            vm.RefreshChromeLayout();
+            window.UpdateLayout();
+            var verticalBar = (System.Windows.Controls.Border)window.FindName("VerticalTabBar")!;
+            vm.IsFullscreen = true;
+            window.UpdateLayout();
+            var hiddenInFullscreen = verticalBar.Visibility == System.Windows.Visibility.Collapsed;
+            vm.IsFullscreen = false;
+            window.UpdateLayout();
+            okFullscreenVisibilityPreserved = hiddenInFullscreen && verticalBar.Visibility == System.Windows.Visibility.Visible;
+
+            // Switch back to start page and mark shutdown complete so the test window closes immediately.
+            vm.CreateTab(BrowserHome.StartPageUrl);
+            var shutdownField = typeof(ZZZ.MainWindow).GetField("_shutdownComplete", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            shutdownField?.SetValue(window, true);
+            window.Close();
+        }
+        catch (Exception ex) { threadError = ex; }
+    });
+    sta.SetApartmentState(ApartmentState.STA);
+    sta.Start();
+    sta.Join(TimeSpan.FromSeconds(20));
+
+    Check(threadError is null, threadError is null ? "WPF STA UI verification ran cleanly" : $"WPF STA UI test threw {threadError.GetType().FullName}: {threadError.Message}");
+    Check(okLanguagesValid, "all 10 language dictionaries load cleanly and define 2.3.3 localized strings");
+    Check(okCollapsedClick, "collapsed icon-only vertical tab button remains clickable and switches to the clicked tab");
+    Check(okHorizontalFaviconClick, "horizontal tab select button wrapping favicon and title switches tabs");
+    Check(okContextMenuReopen, "tab right-click context menu provides working ReopenClosedTab command");
+    Check(okCompactRenderedHeights, "compact mode visibly shrinks rendered TabBar and AddressBox heights");
+    Check(okAutoHideWpfVisibility, "auto-hide address bar toggles Toolbar and top reveal strip cleanly");
+    Check(okFullscreenVisibilityPreserved, "toggling fullscreen preserves VerticalTabBar visibility bindings");
+    Check(okSettingsWindowLoads, "SettingsWindow instantiates cleanly with live toolbar/adblock checkbox bindings");
+}
+
+static T? FindDescendant<T>(System.Windows.DependencyObject root, Func<T, bool> predicate) where T : System.Windows.DependencyObject
+{
+    for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+    {
+        var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+        if (child is T match && predicate(match)) return match;
+        var nested = FindDescendant(child, predicate);
+        if (nested is not null) return nested;
+    }
+    return null;
 }
 
 sealed class AdBlockUpdateTestHandler : HttpMessageHandler

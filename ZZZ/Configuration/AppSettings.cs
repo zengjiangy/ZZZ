@@ -41,6 +41,8 @@ public sealed class UiSettings
     public bool VerticalTabsCollapsed { get; set; }
     public bool ShowToolbar { get; set; } = true;
     public bool ShowAddressBar { get; set; } = true;
+    public bool CompactMode { get; set; }
+    public bool AutoHideAddressBar { get; set; }
     public bool GrayscaleMode { get; set; }
 }
 

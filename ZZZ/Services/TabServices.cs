@@ -6,6 +6,7 @@ namespace ZZZ.Services;
 
 public interface ITabService
 {
+    event EventHandler? RecentlyClosedChanged;
     ObservableCollection<BrowserTabViewModel> Items { get; }
     IReadOnlyList<RecentlyClosedTab> RecentlyClosed { get; }
     BrowserTabViewModel Create(string url, bool isPrivate = false, string? workspaceId = null);
@@ -33,6 +34,7 @@ public sealed class TabService(AppServices services) : ITabService
 {
     private const int RecentlyClosedLimit = 25;
     private readonly List<RecentlyClosedTab> _recentlyClosed = [];
+    public event EventHandler? RecentlyClosedChanged;
     public ObservableCollection<BrowserTabViewModel> Items { get; } = [];
     public IReadOnlyList<RecentlyClosedTab> RecentlyClosed => _recentlyClosed;
     public BrowserTabViewModel Create(string url, bool isPrivate = false, string? workspaceId = null)
@@ -85,6 +87,7 @@ public sealed class TabService(AppServices services) : ITabService
         if (_recentlyClosed.Count == 0) return null;
         var entry = _recentlyClosed[_recentlyClosed.Count - 1];
         _recentlyClosed.RemoveAt(_recentlyClosed.Count - 1);
+        RecentlyClosedChanged?.Invoke(this, EventArgs.Empty);
         return entry;
     }
     private void RememberClosedTab(BrowserTabViewModel tab)
@@ -93,6 +96,7 @@ public sealed class TabService(AppServices services) : ITabService
         if (!Uri.TryCreate(tab.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https" or "file")) return;
         _recentlyClosed.Add(new RecentlyClosedTab(tab.Url, tab.WorkspaceId));
         if (_recentlyClosed.Count > RecentlyClosedLimit) _recentlyClosed.RemoveAt(0);
+        RecentlyClosedChanged?.Invoke(this, EventArgs.Empty);
     }
     public void CloseOthers(BrowserTabViewModel tab)
     {

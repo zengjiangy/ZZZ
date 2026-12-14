@@ -56,9 +56,10 @@
             <Setter Property="Height" Value="40"/><Setter Property="Padding" Value="0"/><Setter Property="FontSize" Value="14"/>
             <Setter Property="TextOptions.TextFormattingMode" Value="Display"/><Setter Property="TextOptions.TextRenderingMode" Value="ClearType"/>
             <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
-                <Border x:Name="AddressBorder" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="12">
+                <Border x:Name="AddressBorder" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                        CornerRadius="{Binding DataContext.AddressBarCornerRadius, RelativeSource={RelativeSource AncestorType=Window}, TargetNullValue=12, FallbackValue=12}">
                     <!-- Keep vertical padding out of PART_ContentHost: it clips URL glyphs at some DPI/font combinations. -->
-                    <ScrollViewer x:Name="PART_ContentHost" Margin="16,0,92,0" VerticalAlignment="Center"/>
+                    <ScrollViewer x:Name="PART_ContentHost" Margin="14,0,92,0" VerticalAlignment="Center"/>
                 </Border>
                 <ControlTemplate.Triggers>
                     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="AddressBorder" Property="BorderBrush" Value="{DynamicResource MutedBrush}"/></Trigger>

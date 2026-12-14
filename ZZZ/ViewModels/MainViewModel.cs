@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Windows;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -24,11 +25,54 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private BrowserTabViewModel? selectedTab;
     [ObservableProperty] private WorkspaceDefinition? activeWorkspace;
     [ObservableProperty] private bool isCurrentPageBookmarked;
+    [ObservableProperty] private bool isFullscreen;
+    [ObservableProperty] private bool isAutoHideToolbarRevealed;
     public bool ShowSessionRestorePrompt => _pendingSessionTabs.Count > 0 && SelectedTab?.IsPrivate != true;
-    public bool ShowHorizontalTabBar => _services.Settings.Current.Ui.ShowTabBar && !_services.Settings.Current.Ui.UseVerticalTabs;
-    public bool ShowVerticalTabBar => _services.Settings.Current.Ui.ShowTabBar && _services.Settings.Current.Ui.UseVerticalTabs;
+    public bool IsCompactMode => _services.Settings.Current.Ui.CompactMode;
+    public bool IsAutoHideAddressBar => _services.Settings.Current.Ui.AutoHideAddressBar;
+    public bool ShowHorizontalTabBar => !IsFullscreen && _services.Settings.Current.Ui.ShowTabBar && !_services.Settings.Current.Ui.UseVerticalTabs;
+    public bool ShowVerticalTabBar => !IsFullscreen && _services.Settings.Current.Ui.ShowTabBar && _services.Settings.Current.Ui.UseVerticalTabs;
+    public bool ShowToolbarBar => !IsFullscreen && _services.Settings.Current.Ui.ShowToolbar && (!IsAutoHideAddressBar || IsAutoHideToolbarRevealed);
+    public bool ShowAutoHideToolbarTrigger => !IsFullscreen && _services.Settings.Current.Ui.ShowToolbar && IsAutoHideAddressBar && !IsAutoHideToolbarRevealed;
+    public bool ShowAddressBar => _services.Settings.Current.Ui.ShowAddressBar;
+    public bool ShowStatusBar => !IsFullscreen;
     public bool AreVerticalTabsExpanded => !_services.Settings.Current.Ui.VerticalTabsCollapsed;
-    public double VerticalTabBarWidth => _services.Settings.Current.Ui.VerticalTabsCollapsed ? 58 : 250;
+    public double VerticalTabBarWidth => _services.Settings.Current.Ui.VerticalTabsCollapsed
+        ? (IsCompactMode ? 48 : 58)
+        : (IsCompactMode ? 216 : 250);
+    public double HorizontalTabBarHeight => IsCompactMode ? 34 : 49;
+    public double HorizontalTabWidth => IsCompactMode ? 176 : 192;
+    public double HorizontalTabHeight => IsCompactMode ? 26 : 39;
+    public Thickness HorizontalTabMargin => IsCompactMode ? new Thickness(2, 3, 1, 3) : new Thickness(3, 5, 1, 4);
+    public CornerRadius TabCornerRadius => new(IsCompactMode ? 8 : 11);
+    public double VerticalTabHeight => IsCompactMode ? 32 : 44;
+    public Thickness VerticalTabMargin => IsCompactMode ? new Thickness(4, 1.5, 4, 1.5) : new Thickness(6, 2, 6, 2);
+    public GridLength VerticalSidebarHeaderHeight => new(IsCompactMode ? 38 : 50);
+    public GridLength VerticalSidebarRowHeight => new(IsCompactMode ? 36 : 48);
+    public GridLength HorizontalTabSideWidth => new(IsCompactMode ? 36 : 48);
+    public Thickness ToolbarMargin => IsCompactMode ? new Thickness(6, 3, 6, 3) : new Thickness(10, 8, 10, 9);
+    public Thickness ToolbarPadding => IsCompactMode ? new Thickness(4, 2, 4, 2) : new Thickness(6);
+    public CornerRadius ToolbarCornerRadius => new(IsCompactMode ? 10 : 15);
+    public double ToolbarIconButtonSize => IsCompactMode ? 28 : 38;
+    public Thickness ToolbarIconButtonPadding => IsCompactMode ? new Thickness(5) : new Thickness(10);
+    public double ToolbarIconGlyphSize => IsCompactMode ? 15 : 18;
+    public double ToolbarGlyphFontSize => IsCompactMode ? 13 : 15;
+    public double AddressBarHeight => IsCompactMode ? 28 : 40;
+    public double AddressBarFontSize => IsCompactMode ? 13 : 14;
+    public CornerRadius AddressBarCornerRadius => new(IsCompactMode ? 8 : 12);
+    public Thickness SiteBadgeMargin => IsCompactMode ? new Thickness(0, 0, 6, 0) : new Thickness(0, 0, 9, 0);
+    public Thickness SiteBadgePadding => IsCompactMode ? new Thickness(6, 2, 6, 2) : new Thickness(9, 4, 9, 4);
+    public double TabFaviconSize => IsCompactMode ? 15 : 18;
+    public double VerticalTabFaviconSize => IsCompactMode ? 16 : 20;
+    public double TabCloseButtonSize => IsCompactMode ? 20 : 25;
+    public double TabCloseButtonFontSize => IsCompactMode ? 13 : 16;
+    public double WorkspaceHeaderButtonSize => IsCompactMode ? 26 : 36;
+    public Thickness WorkspaceHeaderButtonPadding => IsCompactMode ? new Thickness(4) : new Thickness(7);
+    public double StatusMenuButtonWidth => IsCompactMode ? 32 : 38;
+    public double StatusMenuButtonHeight => IsCompactMode ? 22 : 28;
+    public Thickness StatusTextMargin => IsCompactMode ? new Thickness(10, 3, 6, 3) : new Thickness(14, 6, 8, 5);
+    public double StatusTextFontSize => IsCompactMode ? 10.5 : 11;
+    public bool CanReopenClosedTab => _services.Tabs.RecentlyClosed.Count > 0;
     public bool CanDeleteWorkspace => Workspaces.Count > 1;
     public AppServices Services => _services;
 
@@ -36,6 +80,7 @@ public partial class MainViewModel : ObservableObject
     {
         _services = services;
         _services.Bookmarks.Changed += (_, _) => UpdateBookmarkState();
+        _services.Tabs.RecentlyClosedChanged += (_, _) => NotifyRecentlyClosedState();
         _services.Browser.NewTabRequested += (url, isPrivate) => CreateTab(url, isPrivate);
         activeWorkspace = _services.Workspaces.Active;
         _sessionJournalTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
@@ -67,6 +112,18 @@ public partial class MainViewModel : ObservableObject
         _sleepTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         _sleepTimer.Tick += (_, _) => SleepIdleTabs();
         _sleepTimer.Start();
+    }
+
+    partial void OnIsFullscreenChanged(bool value)
+    {
+        if (value) IsAutoHideToolbarRevealed = false;
+        NotifyChromeVisibility();
+    }
+
+    partial void OnIsAutoHideToolbarRevealedChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowToolbarBar));
+        OnPropertyChanged(nameof(ShowAutoHideToolbarTrigger));
     }
 
     partial void OnActiveWorkspaceChanged(WorkspaceDefinition? oldValue, WorkspaceDefinition? newValue)
@@ -187,7 +244,7 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void DuplicateTab(BrowserTabViewModel tab) => CreateTab(tab.Url, tab.IsPrivate, tab.WorkspaceId);
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanReopenClosedTab))]
     private void ReopenClosedTab()
     {
         var entry = _services.Tabs.PopRecentlyClosed();
@@ -197,6 +254,12 @@ public partial class MainViewModel : ObservableObject
         // a deleted workspace falls back to the currently active one.
         if (workspace is not null && !ReferenceEquals(workspace, ActiveWorkspace)) ActiveWorkspace = workspace;
         CreateTab(entry.Url, false, workspace?.Id);
+    }
+
+    private void NotifyRecentlyClosedState()
+    {
+        OnPropertyChanged(nameof(CanReopenClosedTab));
+        ReopenClosedTabCommand.NotifyCanExecuteChanged();
     }
 
     public void SelectAdjacentTab(int direction)
@@ -302,6 +365,7 @@ public partial class MainViewModel : ObservableObject
         }
         await _services.Browser.ApplyCurrentSettingsAsync(reloadPages);
         foreach (var tab in Tabs.Where(x => x.IsStartPage)) tab.RefreshStartPage();
+        IsAutoHideToolbarRevealed = false;
         NotifyTabLayout();
         OnPropertyChanged(nameof(Services));
         OnPropertyChanged(string.Empty);
@@ -349,15 +413,59 @@ public partial class MainViewModel : ObservableObject
 
     public void RefreshChromeLayout()
     {
+        if (!IsAutoHideAddressBar) IsAutoHideToolbarRevealed = false;
         NotifyTabLayout();
         OnPropertyChanged(nameof(Services));
     }
 
-    private void NotifyTabLayout()
+    private void NotifyChromeVisibility()
     {
         OnPropertyChanged(nameof(ShowHorizontalTabBar));
         OnPropertyChanged(nameof(ShowVerticalTabBar));
+        OnPropertyChanged(nameof(ShowToolbarBar));
+        OnPropertyChanged(nameof(ShowAutoHideToolbarTrigger));
+        OnPropertyChanged(nameof(ShowAddressBar));
+        OnPropertyChanged(nameof(ShowStatusBar));
+    }
+
+    private void NotifyTabLayout()
+    {
+        OnPropertyChanged(nameof(IsCompactMode));
+        OnPropertyChanged(nameof(IsAutoHideAddressBar));
+        NotifyChromeVisibility();
         OnPropertyChanged(nameof(AreVerticalTabsExpanded));
         OnPropertyChanged(nameof(VerticalTabBarWidth));
+        OnPropertyChanged(nameof(HorizontalTabBarHeight));
+        OnPropertyChanged(nameof(HorizontalTabWidth));
+        OnPropertyChanged(nameof(HorizontalTabHeight));
+        OnPropertyChanged(nameof(HorizontalTabMargin));
+        OnPropertyChanged(nameof(TabCornerRadius));
+        OnPropertyChanged(nameof(VerticalTabHeight));
+        OnPropertyChanged(nameof(VerticalTabMargin));
+        OnPropertyChanged(nameof(VerticalSidebarHeaderHeight));
+        OnPropertyChanged(nameof(VerticalSidebarRowHeight));
+        OnPropertyChanged(nameof(HorizontalTabSideWidth));
+        OnPropertyChanged(nameof(ToolbarMargin));
+        OnPropertyChanged(nameof(ToolbarPadding));
+        OnPropertyChanged(nameof(ToolbarCornerRadius));
+        OnPropertyChanged(nameof(ToolbarIconButtonSize));
+        OnPropertyChanged(nameof(ToolbarIconButtonPadding));
+        OnPropertyChanged(nameof(ToolbarIconGlyphSize));
+        OnPropertyChanged(nameof(ToolbarGlyphFontSize));
+        OnPropertyChanged(nameof(AddressBarHeight));
+        OnPropertyChanged(nameof(AddressBarFontSize));
+        OnPropertyChanged(nameof(AddressBarCornerRadius));
+        OnPropertyChanged(nameof(SiteBadgeMargin));
+        OnPropertyChanged(nameof(SiteBadgePadding));
+        OnPropertyChanged(nameof(TabFaviconSize));
+        OnPropertyChanged(nameof(VerticalTabFaviconSize));
+        OnPropertyChanged(nameof(TabCloseButtonSize));
+        OnPropertyChanged(nameof(TabCloseButtonFontSize));
+        OnPropertyChanged(nameof(WorkspaceHeaderButtonSize));
+        OnPropertyChanged(nameof(WorkspaceHeaderButtonPadding));
+        OnPropertyChanged(nameof(StatusMenuButtonWidth));
+        OnPropertyChanged(nameof(StatusMenuButtonHeight));
+        OnPropertyChanged(nameof(StatusTextMargin));
+        OnPropertyChanged(nameof(StatusTextFontSize));
     }
 }

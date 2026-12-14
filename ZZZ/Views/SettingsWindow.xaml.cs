@@ -99,11 +99,13 @@ public partial class SettingsWindow : Window
             if (d.ShowDialog() == true && ConfirmSensitive("ImportSettings"))
             {
                 await _main.Services.Settings.ImportAsync(d.FileName);
+                _pendingBackgroundSource = string.Empty;
                 _working = Clone(_main.Services.Settings.Current);
                 DataContext = _working;
                 SearchEngineBox.ItemsSource = _working.SearchEngines;
                 LoadTranslationTarget(_working.Browser.TranslationTargetLanguage);
                 LoadActionEditors();
+                RefreshBackgroundColorPreview();
             }
         }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, LocalizationService.Text("SettingsTitle"), MessageBoxButton.OK, MessageBoxImage.Warning); }

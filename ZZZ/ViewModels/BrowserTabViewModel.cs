@@ -181,8 +181,8 @@ public partial class BrowserTabViewModel : ObservableObject
             OnPropertyChanged(nameof(HasMedia));
         }
 
-        var dispatcher = App.Current.Dispatcher;
-        if (dispatcher.CheckAccess()) Update();
+        var dispatcher = App.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess()) Update();
         else dispatcher.BeginInvoke(new Action(Update));
     }
 

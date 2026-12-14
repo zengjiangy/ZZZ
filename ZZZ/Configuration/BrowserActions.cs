@@ -33,6 +33,8 @@ public static class BrowserActionIds
     public const string DeveloperTools = "developer-tools";
     public const string ClearData = "clear-data";
     public const string Theme = "theme";
+    public const string CompactMode = "compact-mode";
+    public const string AutoHideAddressBar = "auto-hide-address-bar";
     public const string Grayscale = "grayscale";
     public const string Settings = "settings";
     public const string Exit = "exit";
@@ -92,6 +94,8 @@ public static class BrowserActionCatalog
         new() { Id = BrowserActionIds.DeveloperTools, LabelKey = "DeveloperTools", DefaultGesture = "F12", ShowInMenu = true, SeparatorBefore = true },
         new() { Id = BrowserActionIds.ClearData, LabelKey = "ClearBrowsingData", ShowInMenu = true },
         new() { Id = BrowserActionIds.Theme, LabelKey = "Theme", ShowInMenu = true },
+        new() { Id = BrowserActionIds.CompactMode, LabelKey = "CompactMode", ShowInMenu = true },
+        new() { Id = BrowserActionIds.AutoHideAddressBar, LabelKey = "AutoHideAddressBar", ShowInMenu = true },
         new() { Id = BrowserActionIds.Grayscale, LabelKey = "GrayscaleMode", ShowInMenu = true },
         new() { Id = BrowserActionIds.Settings, LabelKey = "Settings", ShowInMenu = true, AlwaysVisible = true },
         new() { Id = BrowserActionIds.Exit, LabelKey = "Exit", ShowInMenu = true, SeparatorBefore = true }

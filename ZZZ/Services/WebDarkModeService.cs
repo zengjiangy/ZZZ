@@ -22,12 +22,34 @@ public static class WebDarkModeService
         (() => {
           try {
             window.__zzzStrongDarkActive = false;
+            if (window.__zzzStrongDarkObserver) {
+              try { window.__zzzStrongDarkObserver.disconnect(); } catch {}
+              window.__zzzStrongDarkObserver = null;
+            }
+            if (window.__zzzStrongDarkRestorers && typeof window.__zzzStrongDarkRestorers.forEach === 'function') {
+              window.__zzzStrongDarkRestorers.forEach((saved, el) => {
+                try {
+                  if (!el || !el.style) return;
+                  for (const [prop, entry] of Object.entries(saved)) {
+                    if (entry.value) el.style.setProperty(prop, entry.value, entry.priority);
+                    else el.style.removeProperty(prop);
+                  }
+                } catch {}
+              });
+              window.__zzzStrongDarkRestorers.clear();
+            }
             document.getElementById('zzz-strong-dark-style')?.remove();
             const root = document.documentElement;
-            if (root && root.dataset.zzzSmartDark === '1') {
+            if (root && (root.dataset.zzzSmartDark === '1' || root.dataset.zzzForceDark === '1')) {
               root.style.removeProperty('color-scheme');
+              root.style.removeProperty('background');
               root.style.removeProperty('background-color');
               delete root.dataset.zzzSmartDark;
+              delete root.dataset.zzzForceDark;
+            }
+            if (document.body && document.body.dataset.zzzForceDark === '1') {
+              document.body.style.removeProperty('background-color');
+              delete document.body.dataset.zzzForceDark;
             }
           } catch {}
         })();
@@ -41,6 +63,15 @@ public static class WebDarkModeService
           window.__zzzStrongDarkActive = true;
           const SKIP = new Set(['IMG','VIDEO','CANVAS','SVG','PICTURE','IFRAME','OBJECT','EMBED']);
           const seen = new WeakSet();
+          const restorers = window.__zzzStrongDarkRestorers = window.__zzzStrongDarkRestorers || new Map();
+          const setTracked = (el, prop, value) => {
+            let saved = restorers.get(el);
+            if (!saved) { saved = Object.create(null); restorers.set(el, saved); }
+            if (!(prop in saved)) {
+              saved[prop] = { value: el.style.getPropertyValue(prop), priority: el.style.getPropertyPriority(prop) };
+            }
+            el.style.setProperty(prop, value, 'important');
+          };
           const scheduleIdle = callback => window.requestIdleCallback
             ? window.requestIdleCallback(callback, { timeout: 100 })
             : window.setTimeout(() => {
@@ -63,45 +94,50 @@ public static class WebDarkModeService
             return `rgb(${Math.min(238,Math.round(c[0]*scale+24))},${Math.min(238,Math.round(c[1]*scale+24))},${Math.min(238,Math.round(c[2]*scale+24))})`;
           };
           const remap = el => {
-            if (!(el instanceof Element) || SKIP.has(el.tagName) || seen.has(el)) return;
+            if (!window.__zzzStrongDarkActive || !(el instanceof Element) || SKIP.has(el.tagName) || seen.has(el)) return;
             seen.add(el);
             const s = getComputedStyle(el);
             const bg = parse(s.backgroundColor);
             const fg = parse(s.color);
             if (bg && bg[3] > .08 && luminance(bg) > .62)
-              el.style.setProperty('background-color', darken(bg), 'important');
+              setTracked(el, 'background-color', darken(bg));
             if (fg && fg[3] > .2 && luminance(fg) < .43)
-              el.style.setProperty('color', lighten(fg), 'important');
+              setTracked(el, 'color', lighten(fg));
             for (const p of ['border-top-color','border-right-color','border-bottom-color','border-left-color']) {
               const c = parse(s.getPropertyValue(p));
-              if (c && c[3] > .08 && luminance(c) > .58) el.style.setProperty(p, '#41444b', 'important');
+              if (c && c[3] > .08 && luminance(c) > .58) setTracked(el, p, '#41444b');
             }
             if (el.shadowRoot) processRoot(el.shadowRoot);
           };
           const processRoot = (root, deadline = null) => {
+            if (!window.__zzzStrongDarkActive) return;
             const all = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
             let i = 0;
             const batch = currentDeadline => {
+              if (!window.__zzzStrongDarkActive) return;
               let processed = 0;
               while (i < all.length && (processed === 0 || !currentDeadline || currentDeadline.timeRemaining() > 2)) {
                 remap(all[i++]);
                 processed++;
               }
-              if (i < all.length) scheduleIdle(batch);
+              if (i < all.length && window.__zzzStrongDarkActive) scheduleIdle(batch);
             };
             batch(deadline);
           };
           const start = () => {
-            if (!document.documentElement) return;
+            if (!window.__zzzStrongDarkActive || !document.documentElement) return;
+            document.documentElement.dataset.zzzForceDark = '1';
             document.documentElement.style.setProperty('color-scheme','dark','important');
             document.documentElement.style.setProperty('background','#111318','important');
             if (document.body) {
+              document.body.dataset.zzzForceDark = '1';
               document.body.style.setProperty('background-color','#111318','important');
               processRoot(document);
               const pendingRoots = new Set();
               let flushScheduled = false;
               const flushAddedRoots = deadline => {
                 flushScheduled = false;
+                if (!window.__zzzStrongDarkActive) { pendingRoots.clear(); return; }
                 let processed = 0;
                 while (pendingRoots.size && (processed === 0 || !deadline || deadline.timeRemaining() > 2)) {
                   const root = pendingRoots.values().next().value;
@@ -110,21 +146,24 @@ public static class WebDarkModeService
                   processRoot(root, deadline);
                   processed++;
                 }
-                if (pendingRoots.size) scheduleFlush();
+                if (pendingRoots.size && window.__zzzStrongDarkActive) scheduleFlush();
               };
               const scheduleFlush = () => {
-                if (flushScheduled) return;
+                if (flushScheduled || !window.__zzzStrongDarkActive) return;
                 flushScheduled = true;
                 scheduleIdle(flushAddedRoots);
               };
-              new MutationObserver(records => {
+              const observer = new MutationObserver(records => {
+                if (!window.__zzzStrongDarkActive) { observer.disconnect(); return; }
                 for (const record of records) {
                   for (const node of record.addedNodes) {
                     if (node instanceof Element) pendingRoots.add(node);
                   }
                 }
                 scheduleFlush();
-              }).observe(document.documentElement, { childList:true, subtree:true });
+              });
+              window.__zzzStrongDarkObserver = observer;
+              observer.observe(document.documentElement, { childList:true, subtree:true });
             }
             const style = document.createElement('style');
             style.id = 'zzz-strong-dark-style';

@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using ZZZ.Configuration;
 using ZZZ.ViewModels;
 using ZZZ.Views;
@@ -16,12 +18,15 @@ namespace ZZZ;
 public partial class MainWindow : Window
 {
     private readonly Dictionary<BrowserTabViewModel, BrowserTabView> _tabViews = [];
+    private readonly DispatcherTimer _autoHideMonitorTimer;
     private BrowserTabViewModel? _splitTab;
     private BrowserTabViewModel? _findTab;
     private CancellationTokenSource? _addressSuggestionCancellation;
     private Point _tabDragStart;
     private BrowserTabViewModel? _draggedTab;
     private ListBox? _dragSourceList;
+    private DateTime? _autoHideOutsideSinceUtc;
+    private int _openToolbarMenus;
     private bool _isFullscreen;
     private bool _splitVertical;
     private bool _splitOrientationManuallySet;
@@ -32,9 +37,21 @@ public partial class MainWindow : Window
     private ResizeMode _resizeBeforeFullscreen;
     private MainViewModel ViewModel => (MainViewModel)DataContext;
 
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out NativePoint point);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
     public MainWindow()
     {
         InitializeComponent();
+        _autoHideMonitorTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
+        _autoHideMonitorTimer.Tick += AutoHideMonitorTimer_Tick;
         DataContextChanged += (_, e) =>
         {
             if (e.OldValue is MainViewModel oldVm) { oldVm.PropertyChanged -= ViewModel_PropertyChanged; oldVm.Tabs.CollectionChanged -= Tabs_CollectionChanged; oldVm.Services.Browser.KeyRequested -= Browser_KeyRequested; }
@@ -81,9 +98,25 @@ public partial class MainWindow : Window
     private void TabsList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (sender is not ListBox list) return;
+        if (IsInsideTabCloseButton(e.OriginalSource as DependencyObject, list))
+        {
+            _draggedTab = null;
+            _dragSourceList = null;
+            return;
+        }
         _dragSourceList = list;
         _tabDragStart = e.GetPosition(list);
         _draggedTab = FindTabContainer(list, e.OriginalSource as DependencyObject)?.DataContext as BrowserTabViewModel;
+    }
+
+    private void HorizontalTabsList_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (sender is not DependencyObject host) return;
+        var scrollViewer = FindVisualChild<ScrollViewer>(host);
+        if (scrollViewer is null || scrollViewer.ScrollableWidth <= 0) return;
+        var offset = scrollViewer.HorizontalOffset - e.Delta * 0.6;
+        scrollViewer.ScrollToHorizontalOffset(Math.Max(0, Math.Min(scrollViewer.ScrollableWidth, offset)));
+        e.Handled = true;
     }
 
     private void TabsList_PreviewMouseDown(object sender, MouseButtonEventArgs e)
@@ -192,9 +225,161 @@ public partial class MainWindow : Window
         return null;
     }
 
+    private static bool IsInsideTabCloseButton(DependencyObject? source, DependencyObject stopAt)
+    {
+        while (source is not null && !ReferenceEquals(source, stopAt))
+        {
+            if (source is Button { Tag: string tag } && string.Equals(tag, "TabCloseButton", StringComparison.Ordinal)) return true;
+            source = source is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(source)
+                : LogicalTreeHelper.GetParent(source);
+        }
+        return false;
+    }
+
+    private static T? FindVisualChild<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) return match;
+            if (FindVisualChild<T>(child) is { } nested) return nested;
+        }
+        return null;
+    }
+
     private void TabContextMenu_Opening(object sender, ContextMenuEventArgs e)
     {
-        if (sender is FrameworkElement { DataContext: BrowserTabViewModel tab }) ViewModel.SelectedTab = tab;
+        if (sender is FrameworkElement { ContextMenu: { } menu }) UpdateTabContextMenu(menu);
+    }
+
+    private void TabStripContextMenu_Opening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is FrameworkElement { ContextMenu: { } menu }) UpdateTabContextMenu(menu);
+    }
+
+    private void UpdateTabContextMenu(ContextMenu menu)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        vm.ReopenClosedTabCommand.NotifyCanExecuteChanged();
+        var reopenGesture = ShortcutRouter.GestureFor(vm.Services.Settings.Current, BrowserActionIds.ReopenClosedTab);
+        foreach (var item in menu.Items.OfType<MenuItem>())
+        {
+            if (string.Equals(item.Tag as string, BrowserActionIds.ReopenClosedTab, StringComparison.OrdinalIgnoreCase))
+                item.InputGestureText = reopenGesture;
+        }
+    }
+
+    private void AutoHideZone_MouseEnter(object sender, MouseEventArgs e)
+    {
+        if (DataContext is MainViewModel { IsAutoHideAddressBar: true, IsFullscreen: false })
+            RevealAutoHideToolbar(focusAddress: false);
+    }
+
+    private void ToolbarRevealTrigger_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        RevealAutoHideToolbar(focusAddress: true);
+        e.Handled = true;
+    }
+
+    private void Toolbar_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) => _autoHideOutsideSinceUtc = null;
+
+    private void Toolbar_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (DataContext is MainViewModel { IsAutoHideAddressBar: true, IsAutoHideToolbarRevealed: true } && !_autoHideMonitorTimer.IsEnabled)
+            _autoHideMonitorTimer.Start();
+    }
+
+    private void AddressBox_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (DataContext is MainViewModel { IsAutoHideAddressBar: true, IsAutoHideToolbarRevealed: true } && !_autoHideMonitorTimer.IsEnabled)
+            _autoHideMonitorTimer.Start();
+    }
+
+    private void Window_Deactivated(object? sender, EventArgs e)
+    {
+        if (DataContext is MainViewModel { IsAutoHideAddressBar: true, IsAutoHideToolbarRevealed: true } &&
+            _openToolbarMenus == 0 && !AddressSuggestionsPopup.IsOpen && !WorkspacePopup.IsOpen)
+            HideAutoHideToolbar();
+    }
+
+    private void RevealAutoHideToolbar(bool focusAddress)
+    {
+        if (DataContext is not MainViewModel vm || vm.IsFullscreen) return;
+        if (vm.IsAutoHideAddressBar && vm.Services.Settings.Current.Ui.ShowToolbar)
+        {
+            _autoHideOutsideSinceUtc = null;
+            if (!vm.IsAutoHideToolbarRevealed) vm.IsAutoHideToolbarRevealed = true;
+            if (!_autoHideMonitorTimer.IsEnabled) _autoHideMonitorTimer.Start();
+        }
+        if (focusAddress && vm.Services.Settings.Current.Ui.ShowToolbar && vm.Services.Settings.Current.Ui.ShowAddressBar)
+        {
+            UpdateLayout();
+            AddressBox.Focus();
+            AddressBox.SelectAll();
+        }
+    }
+
+    private void HideAutoHideToolbar()
+    {
+        _autoHideMonitorTimer.Stop();
+        _autoHideOutsideSinceUtc = null;
+        if (DataContext is MainViewModel vm && vm.IsAutoHideToolbarRevealed) vm.IsAutoHideToolbarRevealed = false;
+    }
+
+    private void AutoHideMonitorTimer_Tick(object? sender, EventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || !vm.IsAutoHideAddressBar || !vm.IsAutoHideToolbarRevealed || vm.IsFullscreen)
+        {
+            _autoHideMonitorTimer.Stop();
+            _autoHideOutsideSinceUtc = null;
+            return;
+        }
+        if (ShouldKeepAutoHideToolbarOpen())
+        {
+            _autoHideOutsideSinceUtc = null;
+            return;
+        }
+        _autoHideOutsideSinceUtc ??= DateTime.UtcNow;
+        if ((DateTime.UtcNow - _autoHideOutsideSinceUtc.Value).TotalMilliseconds >= 380)
+            HideAutoHideToolbar();
+    }
+
+    private bool ShouldKeepAutoHideToolbarOpen()
+    {
+        if (_openToolbarMenus > 0 || AddressSuggestionsPopup.IsOpen || WorkspacePopup.IsOpen) return true;
+        if (AddressBox.IsKeyboardFocusWithin || Toolbar.IsKeyboardFocusWithin) return true;
+        if (!GetCursorPos(out var cursor)) return false;
+        var screenPoint = new Point(cursor.X, cursor.Y);
+        return IsScreenPointInside(Toolbar, screenPoint, bottomPadding: 6) ||
+               IsScreenPointInside(TabBar, screenPoint, bottomPadding: 2) ||
+               IsScreenPointInside(ToolbarRevealTrigger, screenPoint, bottomPadding: 4);
+    }
+
+    private static bool IsScreenPointInside(FrameworkElement element, Point screenPoint, double bottomPadding = 0)
+    {
+        if (!element.IsVisible || element.ActualWidth <= 0 || element.ActualHeight <= 0) return false;
+        try
+        {
+            var local = element.PointFromScreen(screenPoint);
+            return local.X >= 0 && local.X <= element.ActualWidth && local.Y >= 0 && local.Y <= element.ActualHeight + bottomPadding;
+        }
+        catch { return false; }
+    }
+
+    private void TrackToolbarMenu(ContextMenu menu)
+    {
+        menu.Opened += (_, _) =>
+        {
+            _openToolbarMenus++;
+            _autoHideOutsideSinceUtc = null;
+        };
+        menu.Closed += (_, _) =>
+        {
+            _openToolbarMenus = Math.Max(0, _openToolbarMenus - 1);
+            if (DataContext is MainViewModel { IsAutoHideAddressBar: true, IsAutoHideToolbarRevealed: true } && !_autoHideMonitorTimer.IsEnabled)
+                _autoHideMonitorTimer.Start();
+        };
     }
 
     private void WorkspaceButton_Click(object sender, RoutedEventArgs e)
@@ -222,11 +407,21 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.Escape && AddressSuggestionsPopup.IsOpen)
+        if (e.Key == Key.Escape)
         {
-            CloseAddressSuggestions();
-            e.Handled = true;
-            return;
+            if (AddressSuggestionsPopup.IsOpen)
+            {
+                CloseAddressSuggestions();
+                e.Handled = true;
+                return;
+            }
+            if (DataContext is MainViewModel { IsAutoHideAddressBar: true })
+            {
+                Keyboard.ClearFocus();
+                HideAutoHideToolbar();
+                e.Handled = true;
+                return;
+            }
         }
         if (e.Key != Key.Enter) return;
         if (AddressSuggestionsList.SelectedItem is AddressSuggestion selected)
@@ -238,6 +433,8 @@ public partial class MainWindow : Window
         CloseAddressSuggestions();
         ViewModel.SelectedTab?.NavigateAddress();
         Keyboard.ClearFocus();
+        if (DataContext is MainViewModel { IsAutoHideAddressBar: true, IsAutoHideToolbarRevealed: true } && !_autoHideMonitorTimer.IsEnabled)
+            _autoHideMonitorTimer.Start();
         e.Handled = true;
     }
 
@@ -363,6 +560,7 @@ public partial class MainWindow : Window
             menu.Items.Add(CreateMenuAction(definition.Id));
         }
         menu.PlacementTarget = sender as UIElement ?? MenuButton;
+        TrackToolbarMenu(menu);
         menu.IsOpen = true;
     }
 
@@ -378,12 +576,35 @@ public partial class MainWindow : Window
             theme.Items.Add(ThemeItem(AppearanceMode.Dark, "Dark"));
             return theme;
         }
+        if (actionId == BrowserActionIds.CompactMode)
+        {
+            var compact = new MenuItem
+            {
+                Header = LocalizationService.Text("CompactMode"), IsCheckable = true,
+                IsChecked = settings.Ui.CompactMode,
+                InputGestureText = ShortcutRouter.GestureFor(settings, actionId)
+            };
+            compact.Click += async (_, _) => await ExecuteActionAsync(actionId);
+            return compact;
+        }
+        if (actionId == BrowserActionIds.AutoHideAddressBar)
+        {
+            var autoHide = new MenuItem
+            {
+                Header = LocalizationService.Text("AutoHideAddressBar"), IsCheckable = true,
+                IsChecked = settings.Ui.AutoHideAddressBar,
+                InputGestureText = ShortcutRouter.GestureFor(settings, actionId)
+            };
+            autoHide.Click += async (_, _) => await ExecuteActionAsync(actionId);
+            return autoHide;
+        }
         if (actionId == BrowserActionIds.Grayscale)
         {
             var grayscale = new MenuItem
             {
                 Header = LocalizationService.Text("GrayscaleMode"), IsCheckable = true,
-                IsChecked = settings.Ui.GrayscaleMode
+                IsChecked = settings.Ui.GrayscaleMode,
+                InputGestureText = ShortcutRouter.GestureFor(settings, actionId)
             };
             grayscale.Click += async (_, _) => await ExecuteActionAsync(actionId);
             return grayscale;
@@ -432,6 +653,18 @@ public partial class MainWindow : Window
                 case BrowserActionIds.Fullscreen: ToggleFullscreen(); break;
                 case BrowserActionIds.DeveloperTools: OpenDeveloperTools(); break;
                 case BrowserActionIds.ClearData: await ClearBrowsingDataAsync(); break;
+                case BrowserActionIds.CompactMode:
+                    settings.Ui.CompactMode = !settings.Ui.CompactMode;
+                    ViewModel.RefreshChromeLayout();
+                    await ViewModel.Services.Settings.SaveAsync();
+                    break;
+                case BrowserActionIds.AutoHideAddressBar:
+                    settings.Ui.AutoHideAddressBar = !settings.Ui.AutoHideAddressBar;
+                    if (settings.Ui.AutoHideAddressBar) settings.Ui.ShowToolbar = true;
+                    HideAutoHideToolbar();
+                    ViewModel.RefreshChromeLayout();
+                    await ViewModel.Services.Settings.SaveAsync();
+                    break;
                 case BrowserActionIds.Grayscale:
                     settings.Ui.GrayscaleMode = !settings.Ui.GrayscaleMode;
                     await ViewModel.Services.Settings.SaveAsync();
@@ -448,16 +681,18 @@ public partial class MainWindow : Window
     {
         if (_isFullscreen) ToggleFullscreen();
         var ui = ViewModel.Services.Settings.Current.Ui;
-        ui.ShowToolbar = true;
-        ui.ShowAddressBar = true;
-        if (restoreAll) ui.ShowTabBar = true;
-        ViewModel.RefreshChromeLayout();
-        if (focusAddress)
+        var settingsChanged = false;
+        if (!ui.ShowToolbar) { ui.ShowToolbar = true; settingsChanged = true; }
+        if (!ui.ShowAddressBar) { ui.ShowAddressBar = true; settingsChanged = true; }
+        if (restoreAll)
         {
-            UpdateLayout();
-            AddressBox.Focus();
-            AddressBox.SelectAll();
+            if (!ui.ShowTabBar) { ui.ShowTabBar = true; settingsChanged = true; }
+            if (ui.AutoHideAddressBar) { ui.AutoHideAddressBar = false; settingsChanged = true; }
         }
+        if (restoreAll) HideAutoHideToolbar();
+        ViewModel.RefreshChromeLayout();
+        if (focusAddress) RevealAutoHideToolbar(focusAddress: true);
+        if (!settingsChanged) return;
         try { await ViewModel.Services.Settings.SaveAsync(); }
         catch { /* Recovery must still work when the settings directory is read-only. */ }
     }
@@ -586,6 +821,7 @@ public partial class MainWindow : Window
                 catch { }
             };
             menu.Items.Add(manage);
+            TrackToolbarMenu(menu);
             menu.IsOpen = true;
         }
         catch { }
@@ -623,6 +859,7 @@ public partial class MainWindow : Window
         }
         if (menu.Items.Count == 0)
             menu.Items.Add(new MenuItem { Header = LocalizationService.Text("NoMediaDetected"), IsEnabled = false });
+        TrackToolbarMenu(menu);
         menu.IsOpen = true;
     }
 
@@ -648,6 +885,7 @@ public partial class MainWindow : Window
         if (_shutdownStarted) return;
         _shutdownStarted = true;
         IsEnabled = false;
+        _autoHideMonitorTimer.Stop();
         CloseAddressSuggestions();
         ViewModel.Services.Browser.BeginShutdown();
         await IgnoreShutdownError(ViewModel.FlushSessionJournalAsync);
@@ -728,15 +966,15 @@ public partial class MainWindow : Window
             _stateBeforeFullscreen = WindowState;
             _styleBeforeFullscreen = WindowStyle;
             _resizeBeforeFullscreen = ResizeMode;
-            TabBar.Visibility = VerticalTabBar.Visibility = Toolbar.Visibility = StatusBar.Visibility = Visibility.Collapsed;
+            HideAutoHideToolbar();
+            ViewModel.IsFullscreen = true;
             WindowState = WindowState.Normal; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; WindowState = WindowState.Maximized;
         }
         else
         {
             WindowState = WindowState.Normal; WindowStyle = _styleBeforeFullscreen; ResizeMode = _resizeBeforeFullscreen; WindowState = _stateBeforeFullscreen;
+            ViewModel.IsFullscreen = false;
             ViewModel.RefreshChromeLayout();
-            Toolbar.Visibility = ViewModel.Services.Settings.Current.Ui.ShowToolbar ? Visibility.Visible : Visibility.Collapsed;
-            StatusBar.Visibility = Visibility.Visible;
         }
     }
 
